@@ -40,7 +40,6 @@ export default [
   "pubkey",
   "push",
   "reserve",
-  "seed",
   "shopifyStore",
   "shopifyToken",
   "theme",

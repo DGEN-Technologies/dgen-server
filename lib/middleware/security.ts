@@ -319,5 +319,7 @@ export class CSRFProtection {
 
 // Singleton instances
 export const loginRateLimiter = new EnhancedRateLimiter(10, 60000, 300000); // 10 attempts per minute, 5min lockout
+// 5 wrong 2FA codes per account in 5 minutes, then a 15 minute lockout
+export const twoFactorRateLimiter = new EnhancedRateLimiter(5, 300000, 900000);
 export const apiRateLimiter = new EnhancedRateLimiter(30, 60000, 300000); // 30 requests per minute, 5min lockout
 export const csrfProtection = new CSRFProtection();
