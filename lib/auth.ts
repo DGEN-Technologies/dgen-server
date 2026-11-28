@@ -2,6 +2,32 @@ import { getConfig } from "./config-loader";
 import { fail, getUser } from "./utils";
 import fastifyPassport from "@fastify/passport";
 import jwt from "passport-jwt";
+import jsonwebtoken from "jsonwebtoken";
+
+/** How long a login stays valid. After this the user signs in again. */
+export const TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+
+/** Sign a login token that expires after TOKEN_TTL_SECONDS. */
+export const signToken = (user: { id: string }) =>
+  jsonwebtoken.sign({ id: user.id }, getConfig().jwt, {
+    expiresIn: TOKEN_TTL_SECONDS,
+  });
+
+/**
+ * A token is only accepted if:
+ * - it was issued after the user's last password change or reset, and
+ * - older tokens issued before expiry existed (no `exp`) are less than
+ *   TOKEN_TTL_SECONDS old. Tokens with `exp` are checked by jwt.verify itself.
+ */
+export const tokenIsCurrent = (payload: any, user: any) => {
+  const iat = Number(payload?.iat);
+  if (!Number.isFinite(iat)) return false;
+  const now = Math.floor(Date.now() / 1000);
+  if (!payload.exp && now - iat > TOKEN_TTL_SECONDS) return false;
+  if (user?.passwordChangedAt && iat < Math.floor(user.passwordChangedAt / 1000))
+    return false;
+  return true;
+};
 
 export const admin = {
   preValidation: (fastifyPassport as any).authenticate(
@@ -45,6 +71,7 @@ export const jwtStrategy = new jwt.Strategy(
   },
   async (payload, next) => {
     const user = await getUser(payload.id);
+    if (!user || !tokenIsCurrent(payload, user)) return next(null, false);
     next(null, user);
   },
 );

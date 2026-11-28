@@ -1,5 +1,6 @@
 import { FastifyInstance, FastifyRequest } from 'fastify';
 import jwt from 'jsonwebtoken';
+import { tokenIsCurrent } from "../auth";
 import { WebSocket } from 'ws';
 import { EventEmitter } from 'events';
 import { getConfig } from '../config-loader';
@@ -392,6 +393,10 @@ export class WebSocketManager extends EventEmitter {
       const user = await getUser(decoded.id);
       if (!user) {
         warn(`Authentication failed: User not found for id ${decoded.id}`);
+        return false;
+      }
+      if (!tokenIsCurrent(decoded, user)) {
+        warn(`Authentication failed: expired or revoked token for ${user.id}`);
         return false;
       }
 

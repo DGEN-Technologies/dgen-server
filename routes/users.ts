@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import { appendFile, unlink } from "node:fs/promises";
 import config from "../config";
-import { requirePin } from "../lib/auth";
+import { requirePin, signToken } from "../lib/auth";
 import { db, g, ga, s, safeDb } from "../lib/db";
 import { err, l, warn } from "../lib/logging";
 import { mail, templates } from "../lib/mail";
@@ -12,7 +12,11 @@ import upload from "../lib/upload";
 import { bail, fail, fields, getUser, pick } from "../lib/utils";
 import { getClientIp } from "../lib/ip";
 import whitelist from "../lib/whitelist";
-import { InputValidator, loginRateLimiter } from "../lib/middleware/security";
+import {
+  InputValidator,
+  loginRateLimiter,
+  twoFactorRateLimiter,
+} from "../lib/middleware/security";
 import { $ } from "bun";
 import jwt from "jsonwebtoken";
 import { getPublicKey, nip19, verifyEvent } from "nostr-tools";
@@ -147,8 +151,7 @@ export default {
       const fields = ["pubkey", "password", "username", "picture", "fresh"];
       user = await register(pick(user, fields), ip);
 
-      const payload = { id: user.id };
-      const token = jwt.sign(payload, config.jwt);
+      const token = signToken(user);
 
       // Reset rate limiter for this IP after successful registration
       // This allows the auto-login to succeed without counting against rate limits
@@ -175,7 +178,7 @@ export default {
 
     user.twofa = false;
     await s(`user:${id}`, user);
-    emit(username, "user", user);
+    emit(username, "user", pick(user, whitelist));
     emit(username, "otpsecret", user.otpsecret);
     l("disabled 2fa", username);
     res.send({});
@@ -192,7 +195,7 @@ export default {
       if (isValid) {
         user.twofa = true;
         await s(`user:${id}`, user);
-        emit(username, "user", user);
+        emit(username, "user", pick(user, whitelist));
       } else {
         return res.code(500).send("Invalid token");
       }
@@ -287,6 +290,8 @@ export default {
         }
       }
 
+      // Email changes go through /request + /verify, 2FA through /2fa and
+      // /disable2fa (both checked). Seeds are never stored on the server.
       const attributes = [
         "about",
         "autowithdraw",
@@ -296,7 +301,6 @@ export default {
         "currency",
         "destination",
         "display",
-        "email",
         "fiat",
         "language",
         "lightningAddress",
@@ -310,13 +314,11 @@ export default {
         "prompt",
         "push",
         "reserve",
-        "seed",
         "shopifyStore",
         "shopifyToken",
         "threshold",
         "tip",
         "tokens",
-        "twofa",
       ];
 
       for (const a of attributes) {
@@ -329,10 +331,23 @@ export default {
       user.tip = Math.max(0, Math.min(1000, parseInt(user.tip)));
 
       if (password && password === confirm) {
+        // Changing an existing password needs the current one, so a stolen
+        // login session cannot lock the owner out.
+        if (
+          user.password &&
+          !(await Bun.password.verify(
+            String(body.currentPassword || ""),
+            user.password,
+          ))
+        )
+          fail("Current password is incorrect");
+
         user.password = await Bun.password.hash(password, {
           algorithm: "bcrypt",
           cost: 12,
         });
+        // Log out every other session that used the old password
+        user.passwordChangedAt = Date.now();
       }
 
       user.haspin = !!user.pin;
@@ -346,8 +361,11 @@ export default {
       await s(`user:${user.id}`, user);
       if (user.nip5) await db.sAdd("nip5", `${user.username}:${user.pubkey}`);
 
-      emit(user.id, "user", user);
-      res.send({ user });
+      // Only send public account fields back (never password hash, PIN or
+      // 2FA secret)
+      const safe = pick(user, whitelist);
+      emit(user.id, "user", safe);
+      res.send({ user: safe });
     } catch (e) {
       console.log(e)
       warn("failed to update", user.username, e.message);
@@ -392,21 +410,33 @@ export default {
         return res.code(401).send({});
       }
 
-      loginRateLimiter.reset(ip);
+      if (user.twofa) {
+        // No code yet: the app shows the 2FA prompt. Not counted as a guess.
+        if (typeof twofa === "undefined" || twofa === "")
+          return res.code(401).send("2fa required");
 
-      if (
-        user.twofa &&
-        (typeof twofa === "undefined" ||
-          !authenticator.check(twofa, user.otpsecret))
-      ) {
-        return res.code(401).send("2fa required");
+        const twoFaCheck = twoFactorRateLimiter.check(user.id);
+        if (!twoFaCheck.allowed) {
+          warn("2fa rate limit exceeded", username, `from IP ${ip}`);
+          return res.code(429).send({
+            error: "Too many 2FA attempts",
+            retryAfter: Math.ceil((twoFaCheck.resetAt! - Date.now()) / 1000),
+          });
+        }
+        if (!authenticator.check(twofa, user.otpsecret)) {
+          warn("invalid 2fa code", username, `from IP ${ip}`);
+          return res.code(401).send("2fa required");
+        }
+        twoFactorRateLimiter.reset(user.id);
       }
+
+      // Only clear the login limiter once the whole login (incl. 2FA) passed
+      loginRateLimiter.reset(ip);
 
       if (username !== "admin")
         l("logged in", username, ip);
 
-      const payload = { id: user.id };
-      const token = jwt.sign(payload, config.jwt);
+      const token = signToken(user);
       res.cookie("token", token, { expires: new Date(Date.now() + 432000000) });
       user = pick(user, whitelist);
       res.send({ user, token });
@@ -474,8 +504,7 @@ export default {
 
       l("nostr login", username, ip);
 
-      const payload = { id: user.id };
-      const token = jwt.sign(payload, config.jwt);
+      const token = signToken(user);
       res.cookie("token", token, { expires: new Date(Date.now() + 432000000) });
       user = pick(user, whitelist);
       res.send({ user, token });
@@ -672,6 +701,8 @@ export default {
         algorithm: "bcrypt",
         cost: 12,
       });
+      // Log out every session that existed before the reset
+      user.passwordChangedAt = Date.now();
 
       await s(`user:${id}`, user);
       await db.del(`reset:${code}`);
