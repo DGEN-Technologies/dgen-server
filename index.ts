@@ -173,8 +173,22 @@ app.get("/square/connect", auth, square.connect);
 app.get("/square/auth", auth, square.auth);
 app.post("/square/payment", square.payment);
 
-app.get("/encode", lnurl.encode);
-app.get("/decode", lnurl.decode);
+// /encode and /decode fetch user-supplied URLs server side, so they are
+// limited to signed-in users, rate limited per user, and go through the
+// SSRF guard in lib/security/ssrf.ts.
+const lnurlFetchLimit = {
+  config: {
+    rateLimit: {
+      hook: "preHandler" as const,
+      max: 30,
+      timeWindow: "1 minute",
+      keyGenerator: (req) =>
+        `lnurl-fetch:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+    },
+  },
+};
+app.get("/encode", { ...auth, ...lnurlFetchLimit }, lnurl.encode);
+app.get("/decode", { ...auth, ...lnurlFetchLimit }, lnurl.decode);
 app.get("/lnurl/verify/:id", lnurl.verify);
 app.get("/lnurlp/:username", lnurl.lnurlp);
 app.get("/lnurl/:id", lnurl.lnurl);
@@ -183,8 +197,29 @@ app.get("/pay/:username/:amount", lnurl.pay);
 // app.get("/lnurlw", lnurl.withdraw);
 
 // Webhook endpoints for Breez Lightning Address integration
-app.post("/api/v1/notify", webhook.notify); // Breez calls this
-app.post("/api/webhook/respond", webhook.respond); // Browser responds here
+// notify is authenticated by a per-user HMAC token in the URL (see
+// lib/security/webhookAuth.ts, env BREEZ_WEBHOOK_SECRET). respond needs the
+// signed-in user the request was sent to.
+app.post(
+  "/api/v1/notify",
+  {
+    bodyLimit: 16 * 1024,
+    config: {
+      rateLimit: {
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) => getClientIp(req) || req.ip || "unknown",
+      },
+    },
+  },
+  webhook.notify,
+); // Breez calls this
+app.post(
+  "/api/webhook/respond",
+  { ...auth, bodyLimit: 32 * 1024 },
+  webhook.respond,
+); // Browser responds here
+app.get("/api/webhook/url", auth, webhook.url); // signed webhook URL for the user
 
 // Esplora proxy endpoints (cached, rate-limited)
 const esploraRateLimit = {
