@@ -1,63 +1,119 @@
+import { createHash, randomUUID } from "node:crypto";
 import { db, g, s } from "../lib/db";
+import { getConfig } from "../lib/config-loader";
+import {
+  WebhookAuthError,
+  authenticateNotify,
+  createWebhookToken,
+  getWebhookSecret,
+  isValidRequestId,
+  parseNotifyPayload,
+  sanitizeRespondBody,
+} from "../lib/security/webhookAuth";
 import { emit } from "../lib/sockets";
-import { bail } from "../lib/utils";
+
+if (!getWebhookSecret())
+  console.warn(
+    "[Webhook] BREEZ_WEBHOOK_SECRET is not set (or shorter than 32 characters); /api/v1/notify will reject every call",
+  );
+
+const REQUEST_TTL_SECONDS = 300;
+const RESPONSE_TTL_SECONDS = 60;
+const REPLAY_TTL_SECONDS = 600;
+const WAIT_SECONDS = 30;
+
+const sendError = (res, e) => {
+  if (e instanceof WebhookAuthError)
+    return res.code(e.status).send({ status: "ERROR", reason: e.message });
+  console.error("[Webhook] Error:", e?.message);
+  return res.code(500).send({ status: "ERROR", reason: "internal error" });
+};
 
 export default {
-  // This is what Breez calls when someone pays username@breez.fun
+  // Called by the Breez LNURL service when someone pays a user's address.
   async notify(req, res) {
     try {
-      const { user: userId } = req.query;
-      const payload = req.body;
+      const userId = authenticateNotify(req.query);
+      const payload = parseNotifyPayload(req.body);
 
-      console.log('[Webhook] Received from Breez:', { userId, payload });
+      // Replay protection: each Breez request has a unique reply_url.
+      const replayKey = `webhook:seen:${createHash("sha256")
+        .update(`${userId}:${payload.template}:${payload.data.reply_url}`)
+        .digest("hex")}`;
+      const fresh = await db.set(replayKey, "1", {
+        NX: true,
+        EX: REPLAY_TTL_SECONDS,
+      });
+      if (fresh !== "OK")
+        throw new WebhookAuthError(409, "duplicate webhook request");
 
-      // Store webhook request in Redis with 5 min expiry
-      const requestId = crypto.randomUUID();
+      console.log("[Webhook] Received", {
+        template: payload.template,
+        userId,
+      });
+
+      const requestId = randomUUID();
       await s(`webhook:${requestId}`, {
         userId,
-        payload,
-        timestamp: Date.now()
+        template: payload.template,
+        timestamp: Date.now(),
       });
-      await db.expire(`webhook:${requestId}`, 300);
+      await db.expire(`webhook:${requestId}`, REQUEST_TTL_SECONDS);
 
-      // Send WebSocket event to browser
-      emit(userId, 'webhook-request', { requestId, payload });
+      emit(userId, "webhook-request", { requestId, payload });
 
-      // Wait for browser response (30 second timeout)
-      for (let i = 0; i < 30; i++) {
+      for (let i = 0; i < WAIT_SECONDS; i++) {
         const response = await g(`webhook:${requestId}:response`);
-        if (response) {
-          console.log('[Webhook] Browser responded:', response);
-          return res.send(response);
-        }
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (response) return res.send(response);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
       }
 
-      console.log('[Webhook] Timeout waiting for browser');
       res.code(408).send({
-        status: 'ERROR',
-        reason: 'User offline or timeout'
+        status: "ERROR",
+        reason: "User offline or timeout",
       });
     } catch (e) {
-      console.error('[Webhook] Error:', e);
-      bail(res, e.message);
+      sendError(res, e);
     }
   },
 
-  // Browser posts response here
+  // The signed-in browser posts its answer here. Only the user the request
+  // was sent to can answer it, and only once.
   async respond(req, res) {
     try {
-      const { requestId, response } = req.body;
+      const { requestId, response } = req.body || {};
+      if (!isValidRequestId(requestId))
+        throw new WebhookAuthError(400, "invalid requestId");
 
-      console.log('[Webhook] Browser responding to:', requestId);
+      const pending = await g(`webhook:${requestId}`);
+      if (!pending || pending.userId !== req.user?.id)
+        throw new WebhookAuthError(404, "request not found");
 
-      // Store response in Redis (1 min expiry)
-      await s(`webhook:${requestId}:response`, response);
-      await db.expire(`webhook:${requestId}:response`, 60);
+      const clean = sanitizeRespondBody(response);
+      const stored = await db.set(
+        `webhook:${requestId}:response`,
+        JSON.stringify(clean),
+        { NX: true, EX: RESPONSE_TTL_SECONDS },
+      );
+      if (stored !== "OK")
+        throw new WebhookAuthError(409, "request already answered");
 
-      res.send({ status: 'ok' });
+      res.send({ status: "ok" });
     } catch (e) {
-      bail(res, e.message);
+      sendError(res, e);
     }
-  }
+  },
+
+  // Signed-in users fetch the webhook path to register with Breez.
+  async url(req, res) {
+    const secret = getWebhookSecret();
+    if (!secret)
+      return res
+        .code(503)
+        .send({ status: "ERROR", reason: "webhook not configured" });
+    const userId = req.user.id;
+    const token = createWebhookToken(secret, userId);
+    const path = `/api/v1/notify?user=${encodeURIComponent(userId)}&token=${token}`;
+    res.send({ path, url: `${getConfig().url}${path}` });
+  },
 };

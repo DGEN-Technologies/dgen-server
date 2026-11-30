@@ -4,7 +4,7 @@ import { err, warn } from "../lib/logging";
 import { serverPubkey } from "../lib/nostr";
 import { SATS, bail, fail, getInvoice, getUser } from "../lib/utils";
 import { bech32 } from "bech32";
-import got from "got";
+import { SsrfError, fetchPublicJson } from "../lib/security/ssrf";
 import { v4 } from "uuid";
 
 import { PaymentType } from "../lib/types";
@@ -15,23 +15,70 @@ const URL = config.url;
 const host = URL.split("/").at(-1);
 const fiveMinutes = 1000 * 60 * 5;
 
+const LNURL_FIELDS = [
+  "tag",
+  "callback",
+  "k1",
+  "minSendable",
+  "maxSendable",
+  "metadata",
+  "commentAllowed",
+  "payerData",
+  "allowsNostr",
+  "nostrPubkey",
+  "defaultDescription",
+  "minWithdrawable",
+  "maxWithdrawable",
+  "balanceCheck",
+  "status",
+  "reason",
+] as const;
+
+/**
+ * Return only documented LNURL fields (LUD-06, LUD-03, LUD-12, LUD-16,
+ * LUD-18, NIP-57), never the raw upstream body.
+ */
+export const pickLnurlFields = (body: unknown) => {
+  if (!body || typeof body !== "object" || Array.isArray(body))
+    throw new SsrfError("unexpected lnurl response");
+  const out: Record<string, unknown> = {};
+  for (const key of LNURL_FIELDS) {
+    const value = (body as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    if (typeof value === "string" && value.length > 200_000) continue;
+    out[key] = value;
+  }
+  return out;
+};
+
+const HOSTNAME_RE =
+  /^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/;
+
+/** Validate user@domain and normalise it. Returns null when invalid. */
+export const parseLightningAddress = (address: unknown) => {
+  if (typeof address !== "string" || address.length > 320) return null;
+  const parts = address.trim().toLowerCase().split("@");
+  if (parts.length !== 2) return null;
+  const [name, domain] = parts;
+  if (!/^[a-z0-9._+-]{1,64}$/.test(name)) return null;
+  if (!HOSTNAME_RE.test(domain)) return null;
+  return { name, domain };
+};
+
 export default {
   async encode(req, res) {
-    const {
-      query: { address },
-    } = req;
-    const [name, domain] = address.split("@");
-    const url = `https://${domain}/.well-known/lnurlp/${name
-      .toLowerCase()
-      .replace(/\s/g, "")}`;
+    const address = req.query?.address;
+    const parsed = parseLightningAddress(address);
+    if (!parsed) return res.code(400).send("invalid lightning address");
+    const { name, domain } = parsed;
+    const url = `https://${domain}/.well-known/lnurlp/${name}`;
 
     try {
-      const r = await got(url).json();
-      if (r.tag !== "payRequest") fail("not an ln address");
+      const r: any = await fetchPublicJson(url);
+      if (r?.tag !== "payRequest") fail("not an ln address");
     } catch (e) {
-      const m = `failed to lookup lightning address ${address}`;
-      warn(m);
-      return bail(res, m);
+      warn("failed to lookup lightning address", domain);
+      return res.code(502).send("failed to lookup lightning address");
     }
 
     const enc = bech32.encode("lnurl", bech32.toWords(Buffer.from(url)), 20000);
@@ -39,18 +86,26 @@ export default {
   },
 
   async decode(req, res) {
-    const {
-      query: { text },
-    } = req;
+    const text = req.query?.text;
+    if (typeof text !== "string" || !text || text.length > 2048)
+      return res.code(400).send("invalid lnurl");
+
+    let url: string;
     try {
-      const url = Buffer.from(
+      url = Buffer.from(
         bech32.fromWords(bech32.decode(text, 20000).words),
       ).toString();
+    } catch {
+      return res.code(400).send("invalid lnurl");
+    }
 
-      const r = await got(url).json();
-      res.send(r);
+    try {
+      const r = await fetchPublicJson(url);
+      res.send(pickLnurlFields(r));
     } catch (e) {
-      bail(res, e.message);
+      const reason =
+        e instanceof SsrfError ? e.message : "lnurl service request failed";
+      res.code(502).send(`lnurl lookup failed: ${reason}`);
     }
   },
 

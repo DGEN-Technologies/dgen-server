@@ -16,6 +16,7 @@ import { setupLoggingMiddleware } from "./logging/middleware";
 import { setupMetricsMiddleware } from "./monitoring/middleware";
 import { securityHeaders } from "./middleware/security";
 import { getClientIp } from "./ip";
+import { redactUrl } from "./logging/redactUrl";
 
 const config = getConfig();
 
@@ -131,7 +132,7 @@ app.addHook("onResponse", async (req, reply) => {
 
     resLogger.info({
       id: req.id,
-      url: req.raw.url,
+      url: redactUrl(req.raw.url),
       statusCode: reply.raw.statusCode,
       durationMs: reply.elapsedTime,
       username: cookies.username ? "<redacted>" : undefined,

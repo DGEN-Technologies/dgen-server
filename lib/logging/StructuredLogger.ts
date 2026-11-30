@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import pino from 'pino';
 import { FastifyRequest, FastifyReply } from 'fastify';
+import { redactQuery, redactUrl } from './redactUrl';
 
 export interface LogContext {
   correlationId: string;
@@ -50,10 +51,10 @@ export class StructuredLogger {
         error: pino.stdSerializers.err,
         req: (req: FastifyRequest) => ({
           method: req.method,
-          url: req.url,
+          url: redactUrl(req.url),
           headers: req.headers,
           params: req.params,
-          query: req.query
+          query: redactQuery(req.query)
         }),
         res: (res: FastifyReply) => ({
           statusCode: res.statusCode
@@ -124,7 +125,7 @@ export class StructuredLogger {
     const logData = {
       type: 'http_request',
       method: req.method,
-      url: req.url,
+      url: redactUrl(req.url),
       statusCode: res.statusCode,
       responseTime,
       userId: (req as any).user?.id,
