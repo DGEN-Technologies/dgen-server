@@ -1,6 +1,7 @@
 import { FastifyRequest, FastifyReply, FastifyInstance } from 'fastify';
 import { StructuredLogger } from './StructuredLogger';
 import { randomUUID } from 'crypto';
+import { redactUrl } from './redactUrl';
 
 export function setupLoggingMiddleware(app: FastifyInstance): void {
   const logger = StructuredLogger.getInstance();
@@ -19,10 +20,10 @@ export function setupLoggingMiddleware(app: FastifyInstance): void {
       correlationId,
       requestId,
       userId: (req as any).user?.id,
-      operation: `${req.method} ${req.url}`,
+      operation: `${req.method} ${redactUrl(req.url)}`,
       metadata: {
         method: req.method,
-        url: req.url,
+        url: redactUrl(req.url),
         ip: req.ip,
         userAgent: req.headers['user-agent']
       }
@@ -51,7 +52,7 @@ export function setupLoggingMiddleware(app: FastifyInstance): void {
     
     logger.logErrorWithContext(error, context, {
       requestMethod: req.method,
-      requestUrl: req.url,
+      requestUrl: redactUrl(req.url),
       statusCode: reply.statusCode
     });
   });
