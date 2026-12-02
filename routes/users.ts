@@ -24,6 +24,17 @@ import { authenticator } from "otplib";
 import { v4 } from "uuid";
 
 import { PaymentType } from "../lib/types";
+import {
+  PIN_PATTERN,
+  PinInvalidError,
+  PinLockedError,
+  checkPin,
+  clearPin,
+  deleteUnlockSecret,
+  hasPin,
+  sendPinError,
+  setPin,
+} from "../lib/security/pin";
 import type { ProfilePointer } from "nostr-tools/nip19";
 
 const { host } = new URL(config.url || "http://localhost:3119");
@@ -266,13 +277,19 @@ export default {
       const usernameChanging = username && username !== currentUsername;
       const isSensitiveOperation = usernameChanging || password || confirm || newpin || pubkey;
 
-      if (user.pin && isSensitiveOperation && !(pin === user.pin)) {
-        fail("Pin required");
+      if (hasPin(user) && isSensitiveOperation) {
+        try {
+          await checkPin(user, pin);
+        } catch (e) {
+          if (e instanceof PinLockedError) throw e;
+          fail("Pin required");
+        }
       }
 
-      if (typeof newpin !== "undefined" && newpin.length === 6)
-        user.pin = newpin;
-      if (user.pin === "delete") user.pin = undefined;
+      // A PIN is required to open the wallet, so it can be changed here but
+      // not removed ("delete" is ignored).
+      if (typeof newpin === "string" && PIN_PATTERN.test(newpin))
+        await setPin(user, newpin, false);
 
       if (username) {
         exists = await db.exists(`user:${username}`);
@@ -350,7 +367,7 @@ export default {
         user.passwordChangedAt = Date.now();
       }
 
-      user.haspin = !!user.pin;
+      user.haspin = hasPin(user);
       if (user.destination) user.destination = user.destination.trim();
       if (user.pubkey) await s(`user:${user.pubkey}`, user.id);
       await s(
@@ -563,12 +580,82 @@ export default {
     }
   },
 
+  // Answers true or false like before, but wrong PINs count towards the
+  // per-account lockout, and a locked account gets 429 with Retry-After.
   async pin(req, res) {
-    const {
-      body: { pin },
-      user,
-    } = req;
-    res.send(!user.pin || user.pin === pin);
+    const { body, user } = req;
+    if (!hasPin(user)) return res.send(true);
+    try {
+      await checkPin(user, body?.pin);
+      res.send(true);
+    } catch (e) {
+      if (e instanceof PinLockedError) return sendPinError(res, e);
+      if (e instanceof PinInvalidError) return res.send(false);
+      err("pin check failed", e.message);
+      res.code(500).send("PIN check failed");
+    }
+  },
+
+  // First PIN for an account that has none (required before the wallet
+  // opens). Changing an existing PIN goes through /pin/reset or /user.
+  async setFirstPin(req, res) {
+    const { body, user } = req;
+    try {
+      if (hasPin(user)) return res.code(409).send({ message: "PIN already set" });
+      if (!PIN_PATTERN.test(String(body?.newpin || "")))
+        return res.code(400).send({ message: "PIN must be 6 digits" });
+      await setPin(user, String(body.newpin));
+      const safe = pick(user, whitelist);
+      emit(user.id, "user", safe);
+      res.send({ user: safe });
+    } catch (e) {
+      err("set pin failed", e.message);
+      res.code(500).send("Could not set PIN");
+    }
+  },
+
+  // Forgot PIN: prove the account with its password (and 2FA code when 2FA
+  // is on), then set a new PIN. The wallet unlock secret does not change, so
+  // the wallet on this device keeps opening with the new PIN.
+  async resetPin(req, res) {
+    const { body, user } = req;
+    try {
+      const newpin = String(body?.newpin || "");
+      if (!PIN_PATTERN.test(newpin))
+        return res.code(400).send({ message: "PIN must be 6 digits" });
+      if (!user.password)
+        return res
+          .code(400)
+          .send({ message: "This account has no password to confirm with" });
+
+      const check = loginRateLimiter.check(`pinreset:${user.id}`);
+      if (!check.allowed)
+        return res.code(429).send({ message: "Too many tries. Wait and retry." });
+
+      const okPassword = await Bun.password
+        .verify(String(body?.password || ""), user.password)
+        .catch(() => false);
+      if (!okPassword) {
+        return res.code(403).send({ message: "Password is incorrect" });
+      }
+      if (user.twofa) {
+        const code = String(body?.token || "");
+        if (!code || !authenticator.check(code, user.otpsecret)) {
+          return res
+            .code(403)
+            .send({ message: "2FA code is incorrect", code: "2FA_REQUIRED" });
+        }
+      }
+      loginRateLimiter.reset(`pinreset:${user.id}`);
+      await setPin(user, newpin);
+      warn("pin reset", user.username);
+      const safe = pick(user, whitelist);
+      emit(user.id, "user", safe);
+      res.send({ user: safe });
+    } catch (e) {
+      err("pin reset failed", e.message);
+      res.code(500).send("Could not reset PIN");
+    }
   },
 
   async otpsecret(req, res) {
@@ -663,6 +750,7 @@ export default {
     db.del(`user:${username.toLowerCase()}`);
     db.del(`user:${id}`);
     db.del(`user:${pubkey}`);
+    deleteUnlockSecret(id);
 
     res.send({});
   },
@@ -694,7 +782,7 @@ export default {
     );
 
     try {
-      user.pin = null;
+      clearPin(user);
       user.nsec = null;
 
       user.password = await Bun.password.hash(password, {
