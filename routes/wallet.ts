@@ -1,7 +1,46 @@
 import db from "../lib/db";
+import {
+  PinInvalidError,
+  PinLockedError,
+  checkPin,
+  getOrCreateUnlockSecret,
+  hasPin,
+  sendPinError,
+} from "../lib/security/pin";
 import { ServiceInjector } from "../lib/services/ServiceInjector";
 
 export default {
+  // Server-assisted wallet unlock (security review H1). Returns this
+  // account's random unlock secret only after a correct PIN. The wallet mixes
+  // it into the key that encrypts the recovery phrase on the device, so a
+  // copy of the device storage alone cannot open the wallet. Wrong PINs
+  // count towards the per-account lockout. The secret is never logged.
+  async unlock(req, res) {
+    const { user, body } = req;
+    res.header("Cache-Control", "no-store");
+    if (!user) return res.code(401).send({ message: "Unauthorized" });
+    if (!hasPin(user)) {
+      return res
+        .code(409)
+        .send({ message: "Set a PIN first", code: "PIN_NOT_SET" });
+    }
+    try {
+      await checkPin(user, body?.pin);
+    } catch (e) {
+      if (e instanceof PinLockedError || e instanceof PinInvalidError)
+        return sendPinError(res, e);
+      console.error("[wallet/unlock] PIN check failed:", e?.message);
+      return res.code(503).send({ message: "Unlock unavailable, try again" });
+    }
+    try {
+      const secret = await getOrCreateUnlockSecret(user.id);
+      return res.send({ secret, v: 1 });
+    } catch (e) {
+      console.error("[wallet/unlock] Secret unavailable:", e?.message);
+      return res.code(503).send({ message: "Unlock unavailable, try again" });
+    }
+  },
+
   // Get wallet info - only used to check if user has a wallet initialized
   async info(req, res) {
     try {

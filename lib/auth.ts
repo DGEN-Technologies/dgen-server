@@ -1,5 +1,6 @@
 import { getConfig } from "./config-loader";
 import { fail, getUser } from "./utils";
+import { requirePinIfSet } from "./security/pin";
 import fastifyPassport from "@fastify/passport";
 import jwt from "passport-jwt";
 import jsonwebtoken from "jsonwebtoken";
@@ -57,8 +58,13 @@ export const auth = {
   }),
 };
 
+/**
+ * Sensitive actions need the PIN when the account has one. Wrong PINs count
+ * towards the per-account lockout (lib/security/pin.ts).
+ */
 export const requirePin = async ({ body, user }) => {
-  if (!user || (user.pin && user.pin !== body.pin)) fail("Invalid pin");
+  if (!user) fail("Invalid pin");
+  await requirePinIfSet(user, body?.pin);
 };
 
 export const jwtStrategy = new jwt.Strategy(

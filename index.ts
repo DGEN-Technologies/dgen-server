@@ -320,6 +320,7 @@ app.get(
 
 // Wallet management endpoints - Watch-only wallets (NO seed storage)
 app.get("/wallet/info", auth, wallet.info); // Check if wallet exists
+app.post("/wallet/unlock", auth, wallet.unlock); // Unlock secret after a correct PIN
 app.post("/wallet/create", auth, wallet.create); // Create watch-only wallet (NO seed storage)
 app.get("/wallet/get-mnemonic", auth, wallet.getMnemonic); // DEPRECATED - Returns 403
 app.post("/wallet/store-mnemonic", auth, wallet.storeMnemonic); // DEPRECATED - Returns 403
@@ -470,6 +471,21 @@ app.post("/subscription", auth, users.subscription);
 app.post("/subscription/delete", auth, users.deleteSubscription);
 app.post("/password", auth, users.password);
 app.post("/pin", auth, users.pin);
+app.post("/pin/set", auth, users.setFirstPin);
+app.post(
+  "/pin/reset",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        max: 5,
+        timeWindow: "1 minute",
+        keyGenerator: (req) => getClientIp(req) || req.ip || "unknown",
+      },
+    },
+  },
+  users.resetPin,
+);
 app.post("/otpsecret", auth, users.otpsecret);
 app.get("/contacts/:limit?", auth, users.contacts);
 
