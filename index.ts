@@ -2,7 +2,8 @@ import app from "./lib/app";
 import { admin, auth, optional } from "./lib/auth";
 import { initializeServices } from "./lib/services";
 import { BackgroundTaskManager } from "./lib/services/BackgroundTaskManager";
-import { mkdirSync, existsSync } from "fs";
+import { mkdirSync, existsSync, writeFileSync } from "fs";
+import { db } from "./lib/db";
 import { basename, extname, join } from "path";
 
 initializeServices();
@@ -375,6 +376,35 @@ app.get("/public/:filename", async (req, res) => {
     let exists = await file.exists();
     let ext = extname(filePath).toLowerCase();
     
+    // Disk copy is gone (for example after a redeploy). Use the Redis copy
+    // before falling back to the default image.
+    if (!exists) {
+      try {
+        const stored = await db.get(`upload:${safeName}`);
+        if (stored) {
+          const storedExt = extname(safeName).toLowerCase();
+          const storedTypes: Record<string, string> = {
+            ".jpeg": "image/jpeg",
+            ".jpg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+          };
+          const storedBuf = Buffer.from(String(stored), "base64");
+          // Restore the disk copy for next time (best effort).
+          try {
+            writeFileSync(filePath, new Uint8Array(storedBuf));
+          } catch {}
+          return res
+            .header("Content-Type", storedTypes[storedExt] || "application/octet-stream")
+            .header("Cache-Control", "public, max-age=3600")
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Cross-Origin-Resource-Policy", "cross-origin")
+            .send(storedBuf);
+        }
+      } catch {}
+    }
+
     // If file doesn't exist and it's a .webp file, serve the default image
     if (!exists && safeName.endsWith('.webp')) {
       filePath = join(process.cwd(), "data", "uploads", "default.png");
@@ -382,7 +412,7 @@ app.get("/public/:filename", async (req, res) => {
       exists = await file.exists();
       ext = extname(filePath).toLowerCase();
     }
-    
+
     if (!exists) {
       return res.code(404).send("File not found");
     }

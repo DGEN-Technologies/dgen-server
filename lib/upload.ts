@@ -3,6 +3,7 @@ import { writeFileSync, mkdirSync, existsSync } from "fs";
 import { join } from "path";
 import { err } from "./logging";
 import { bail, fail } from "./utils";
+import { db } from "./db";
 import { fileTypeFromBuffer } from "file-type";
 
 // Temporarily disable sharp - has issues with Bun runtime
@@ -47,6 +48,14 @@ export default async (req, res) => {
 
     const filePath = join(uploadDir, `${hash}.${fileExt}`);
     writeFileSync(filePath, processedBuf);
+
+    // The server disk is wiped on every redeploy or restart, so also keep a
+    // copy in Redis. /public/:filename falls back to this copy.
+    try {
+      await db.set(`upload:${hash}.${fileExt}`, processedBuf.toString("base64"));
+    } catch (e: any) {
+      err("could not store upload in redis", e?.message || e);
+    }
 
     res.send({ hash, ext: fileExt });
   } catch (e) {
