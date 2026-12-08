@@ -10,14 +10,14 @@ describe("uploaded photo safety", () => {
       '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
       "<html><body>hi</body></html>",
     ]) {
-      const d = await fileTypeFromBuffer(Buffer.from(text));
+      const d = await fileTypeFromBuffer(new Uint8Array(Buffer.from(text)));
       expect(!d || !allowed.has(d.mime)).toBe(true);
     }
   });
 
   test("png is an allowed image", async () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
-    const d = await fileTypeFromBuffer(png);
+    const d = await fileTypeFromBuffer(new Uint8Array(png));
     expect(d && allowed.has(d.mime)).toBe(true);
   });
 
