@@ -2,7 +2,10 @@ import app from "./lib/app";
 import { admin, auth, optional } from "./lib/auth";
 import { initializeServices } from "./lib/services";
 import { BackgroundTaskManager } from "./lib/services/BackgroundTaskManager";
-import { mkdirSync, existsSync } from "fs";
+import { mkdirSync, existsSync, writeFileSync } from "fs";
+import { db } from "./lib/db";
+import { fileTypeFromBuffer } from "file-type";
+import { MAX_REDIS_UPLOAD_BYTES } from "./lib/upload";
 import { basename, extname, join } from "path";
 
 initializeServices();
@@ -361,6 +364,14 @@ app.options("/public/:filename", async (_, res) => {
     .send();
 });
 
+const UPLOAD_NAME_PATTERN = /^[a-f0-9]{64}\.(jpeg|jpg|png|webp|gif)$/;
+const SERVED_IMAGE_TYPES: Record<string, string> = {
+  "image/jpeg": "image/jpeg",
+  "image/png": "image/png",
+  "image/webp": "image/webp",
+  "image/gif": "image/gif",
+};
+
 // Serve uploaded files
 app.get("/public/:filename", async (req, res) => {
   const { filename } = req.params as { filename: string };
@@ -375,6 +386,36 @@ app.get("/public/:filename", async (req, res) => {
     let exists = await file.exists();
     let ext = extname(filePath).toLowerCase();
     
+    // Disk copy is gone (for example after a redeploy). Use the Redis copy
+    // before falling back to the default image. Only names shaped like an
+    // upload (sha256 hash plus image extension) are looked up in Redis.
+    if (!exists && UPLOAD_NAME_PATTERN.test(safeName)) {
+      try {
+        const stored = await db.get(`upload:${safeName}`);
+        if (stored) {
+          const storedBuf = Buffer.from(String(stored), "base64");
+          // Check the bytes again, so only real images are ever served.
+          const detected = await fileTypeFromBuffer(new Uint8Array(storedBuf));
+          const contentType = detected
+            ? SERVED_IMAGE_TYPES[detected.mime]
+            : undefined;
+          if (contentType && storedBuf.length <= MAX_REDIS_UPLOAD_BYTES) {
+            // Restore the disk copy for next time (best effort).
+            try {
+              writeFileSync(filePath, new Uint8Array(storedBuf));
+            } catch {}
+            return res
+              .header("Content-Type", contentType)
+              .header("X-Content-Type-Options", "nosniff")
+              .header("Cache-Control", "public, max-age=3600")
+              .header("Access-Control-Allow-Origin", "*")
+              .header("Cross-Origin-Resource-Policy", "cross-origin")
+              .send(storedBuf);
+          }
+        }
+      } catch {}
+    }
+
     // If file doesn't exist and it's a .webp file, serve the default image
     if (!exists && safeName.endsWith('.webp')) {
       filePath = join(process.cwd(), "data", "uploads", "default.png");
@@ -382,7 +423,7 @@ app.get("/public/:filename", async (req, res) => {
       exists = await file.exists();
       ext = extname(filePath).toLowerCase();
     }
-    
+
     if (!exists) {
       return res.code(404).send("File not found");
     }
@@ -396,7 +437,12 @@ app.get("/public/:filename", async (req, res) => {
       '.gif': 'image/gif'
     };
     
-    const contentType = contentTypes[ext] || 'application/octet-stream';
+    // Never serve a file that is not a known image type, and tell the
+    // browser not to guess a different type.
+    const contentType = contentTypes[ext];
+    if (!contentType) {
+      return res.code(404).send("File not found");
+    }
     
     // CORS handling: Use wildcard in dev, specific origins in production
     const corsOrigins = process.env.CORS_ALLOWED_ORIGINS || "*";
@@ -417,6 +463,7 @@ app.get("/public/:filename", async (req, res) => {
     const buffer = await file.arrayBuffer();
     const reply = res
       .header('Content-Type', contentType)
+      .header('X-Content-Type-Options', 'nosniff')
       .header('Cache-Control', 'public, max-age=3600')
       .header('Content-Length', buffer.byteLength)
       .header('Access-Control-Allow-Methods', 'GET')
