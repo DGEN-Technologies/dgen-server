@@ -228,7 +228,7 @@ const lnProxyLimit = {
 app.get("/ln-proxy/.well-known/lnurlp/*", lnProxyLimit, lnProxy);
 app.get("/ln-proxy/lnurlp/*", lnProxyLimit, lnProxy);
 app.get("/ln-proxy/lnurlpay/*", lnProxyLimit, lnProxy);
-// Swaps. The provider API key stays on this server (SWAPSPACE_API_KEY).
+// Swaps. Provider URL and key are private server settings (SWAP_PROVIDER_URL, SWAP_API_KEY).
 // Signed-in users only, limited per user, so nobody can spend the key's
 // request allowance from outside the wallet.
 const swapLimit = (max: number) => ({

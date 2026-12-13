@@ -1,8 +1,11 @@
 /**
  * Swap provider client (server side only).
  *
- * The provider API key lives only here, read from SWAPSPACE_API_KEY. It must
- * never be sent to the browser or put in a VITE_/PUBLIC_ variable. The wallet
+ * Which provider is used, and its key, are private server settings:
+ * SWAP_PROVIDER_URL (the provider's API base URL) and SWAP_API_KEY. Neither
+ * is in this code, and neither may be sent to the browser or put in a
+ * VITE_/PUBLIC_ variable. Partner names are replaced with opaque route ids
+ * before anything reaches the wallet. The wallet
  * talks to /swap/* on this server, which adds the key, checks every input, and
  * trims every answer down to what the wallet screen needs.
  *
@@ -10,7 +13,14 @@
  * partner lists are cached for hours and quotes for a few seconds.
  */
 
-const BASE_URL = "https://api.swapspace.co/api/v2/";
+import { createHmac } from "node:crypto";
+
+/** Provider API base URL, e.g. https://api.example.com/api/v2/ */
+const baseUrl = () => {
+  const raw = (process.env.SWAP_PROVIDER_URL || "").trim();
+  if (!/^https:\/\/[a-z0-9.-]+(:\d+)?\/[A-Za-z0-9/_.-]*$/i.test(raw)) return "";
+  return raw.endsWith("/") ? raw : `${raw}/`;
+};
 const LIST_TTL_MS = 6 * 60 * 60 * 1000;
 const QUOTE_TTL_MS = 15 * 1000;
 const TIMEOUT_MS = 15_000;
@@ -94,9 +104,23 @@ export const clearSwapCache = () => {
   quoteCache.clear();
 };
 
-const apiKey = () => (process.env.SWAPSPACE_API_KEY || "").trim();
+const apiKey = () => (process.env.SWAP_API_KEY || "").trim();
 
-export const swapConfigured = () => apiKey().length > 0;
+export const swapConfigured = () => apiKey().length > 0 && baseUrl().length > 0;
+
+/**
+ * Opaque, stable id for a partner, so the wallet (and anyone watching its
+ * network traffic) never sees which exchange partner a rate comes from.
+ */
+export const routeId = (partner: string) =>
+  `r${createHmac("sha256", `${apiKey()}:route`).update(partner).digest("hex").slice(0, 12)}`;
+
+async function partnerForRoute(id: string): Promise<string> {
+  if (!/^r[0-9a-f]{12}$/.test(id)) throw new SwapError(400, "Pick a rate first");
+  const hit = (await listPartners()).find((p) => typeof p?.path === "string" && routeId(p.path) === id);
+  if (!hit) throw new SwapError(400, "That rate is no longer available. Get a new quote.");
+  return hit.path;
+}
 
 async function call(path: string, init: RequestInit = {}): Promise<any> {
   if (!swapConfigured()) throw new SwapError(503, "Swaps are not set up yet");
@@ -104,7 +128,7 @@ async function call(path: string, init: RequestInit = {}): Promise<any> {
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetchImpl(BASE_URL + path, {
+    res = await fetchImpl(baseUrl() + path, {
       ...init,
       signal: ctrl.signal,
       headers: {
@@ -251,7 +275,7 @@ export async function getQuotes(q: Record<string, unknown>): Promise<SwapQuote[]
   const quotes: SwapQuote[] = (Array.isArray(raw) ? raw : [])
     .filter((a: any) => Number(a?.toAmount) > 0)
     .map((a: any) => ({
-      partner: str(a.partner, 40),
+      partner: routeId(str(a.partner, 40)),
       fixed: !!a.fixed,
       fromAmount: Number(a.fromAmount) || amount,
       toAmount: Number(a.toAmount),
@@ -302,8 +326,7 @@ export async function createExchange(input: CreateExchangeInput, user: EndUser) 
   const from = await findCurrency(input.fromCurrency, input.fromNetwork);
   const to = await findCurrency(input.toCurrency, input.toNetwork);
   const amount = parseAmount(input.amount);
-  const partner = String(input.partner || "");
-  if (!/^[a-z0-9_-]{1,40}$/i.test(partner)) throw new SwapError(400, "Pick a rate first");
+  const partner = await partnerForRoute(String(input.partner || ""));
   const address = String(input.address || "").trim();
   if (!addressLooksValid(address, to.validationRegexp))
     throw new SwapError(400, `That is not a valid ${to.code.toUpperCase()} (${to.networkName}) address`);
