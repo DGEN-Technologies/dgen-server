@@ -1,3 +1,4 @@
+import { assertSafeUrl } from "./security/ssrf";
 import { getConfig } from "./config-loader";
 import { db, g, s } from "./db";
 // import { request } from "./ecash"; // Ecash disabled
@@ -33,6 +34,15 @@ export const generate = async ({ invoice, user }) => {
     webhook,
     secret,
   } = invoice;
+
+  // A webhook must be a public https address (checked again when called).
+  if (webhook) {
+    try {
+      webhook = assertSafeUrl(String(webhook)).toString();
+    } catch {
+      fail("Webhook must be a public https address");
+    }
+  }
 
   amount = parseInt(amount || 0);
   tip = tip == null ? null : parseInt(tip);

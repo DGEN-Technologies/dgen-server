@@ -1,6 +1,14 @@
 import { getConfig } from "./config-loader";
 import got from "got";
 import { l, err } from "./logging";
+import { assertSafeUrl, safeLookup } from "./security/ssrf";
+
+type Post = (url: string, opts: any) => Promise<any>;
+let post: Post = (url, opts) => got.post(url, opts);
+/** Tests swap in a fake sender. */
+export const setWebhookPost = (p: Post) => {
+  post = p;
+};
 
 export const callWebhook = async (invoice, payment) => {
   try {
@@ -11,8 +19,16 @@ export const callWebhook = async (invoice, payment) => {
     if (webhook) {
       const { amount, confirmed, hash, memo } = payment;
 
-      l("calling webhook", webhook, amount, hash, address, text);
-      const res = await got.post(webhook, {
+      // Public https addresses only, certificate checked, no redirects, short
+      // timeout (audit: webhooks could reach internal services with TLS
+      // checks switched off).
+      const target = assertSafeUrl(String(webhook));
+      l("calling webhook", target.host, amount, hash);
+      const res = await post(target.toString(), {
+        dnsLookup: safeLookup as any,
+        followRedirect: false,
+        timeout: { request: 5000 },
+        retry: { limit: 0 },
         json: {
           address,
           amount,
@@ -23,7 +39,6 @@ export const callWebhook = async (invoice, payment) => {
           text,
           secret,
         },
-        https: { rejectUnauthorized: false },
       });
       return res;
     }
