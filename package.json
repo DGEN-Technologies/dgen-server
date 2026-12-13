@@ -31,7 +31,7 @@
     "buffer-crc32": "^0.2.13",
     "date-fns": "^2.30.0",
     "fastify": "^5.12.8",
-    "file-type": "^18.7.0",
+    "file-type": "^21.3.1",
     "fluent-ffmpeg": "^2.1.3",
     "got": "^13.0.0",
     "handlebars": "^4.7.10",
@@ -51,7 +51,7 @@
     "redis": "^5.12.4",
     "square": "^43.2.1",
     "strfry-rpc": "^0.0.1",
-    "uuid": "^8.3.2",
+    "uuid": "^11.1.1",
     "web-push": "^3.6.7",
     "ws": "^8.23.0"
   },
@@ -65,5 +65,8 @@
     "title": "DGEN Wallet Server API Documentation",
     "url": "https://api.dgentech.io/api"
   },
-  "type": "module"
+  "type": "module",
+  "overrides": {
+    "semver": "^7.7.3"
+  }
 }

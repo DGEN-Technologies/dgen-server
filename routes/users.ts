@@ -1,5 +1,6 @@
-import { createReadStream } from "node:fs";
-import { appendFile, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import config from "../config";
 import { requirePin, signToken } from "../lib/auth";
 import { db, g, ga, s, safeDb } from "../lib/db";
@@ -926,26 +927,39 @@ export default {
   },
 
   async printer(req, res) {
-    const { ssid, key, username, password } = req.body;
-    const dir = "./printer";
-    const path = `${dir}/config.txt`;
+    const { ssid, key, username, password } = req.body || {};
+    // One line each, printable, bounded. A newline would add lines to the
+    // printer config file.
+    const field = (v: unknown, max: number) =>
+      typeof v === "string" && v.length <= max && /^[\x20-\x7E]*$/.test(v);
+    if (
+      !field(ssid, 64) ||
+      !field(key, 128) ||
+      !field(username, 64) ||
+      !field(password, 128)
+    )
+      return res.code(400).send({ error: "Invalid printer settings" });
 
+    // A private folder per request, so two requests never mix files.
+    const work = await mkdtemp(join(tmpdir(), "printer-"));
+    const dir = join(work, "fs");
+    const output = join(work, "littlefs.img");
     try {
-      await unlink(path);
-      await appendFile(path, `${ssid}\n`, "utf8");
-      await appendFile(path, `${key}\n`, "utf8");
-      await appendFile(path, `${username}\n`, "utf8");
-      await appendFile(path, `${password}\n`, "utf8");
-
-      const output = "./littlefs.img";
-      await $`./mklittlefs -c ${dir} -p 256 -b 4096 -s 0x20000 ${output}`;
-
+      await mkdir(dir);
+      await writeFile(
+        join(dir, "config.txt"),
+        `${ssid}\n${key}\n${username}\n${password}\n`,
+        { encoding: "utf8", mode: 0o600 },
+      );
+      await $`./mklittlefs -c ${dir} -p 256 -b 4096 -s 0x20000 ${output}`.quiet();
+      const img = await readFile(output);
       res.header("Content-Type", "application/octet-stream");
       res.header("Content-Disposition", "attachment; filename=littlefs.img");
-      console.log("sending back");
-      return res.send(createReadStream(output));
+      return res.send(img);
     } catch (error) {
-      res.code(500).send({ error: "Failed to generate LittleFS image" });
+      return res.code(500).send({ error: "Failed to generate LittleFS image" });
+    } finally {
+      await rm(work, { recursive: true, force: true }).catch(() => {});
     }
   },
 
