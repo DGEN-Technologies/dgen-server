@@ -12,6 +12,7 @@ import { emit } from "../lib/sockets";
 import upload from "../lib/upload";
 import { bail, fail, fields, getUser, pick } from "../lib/utils";
 import { getClientIp } from "../lib/ip";
+import { verifyJwt } from "../lib/security/secrets";
 import whitelist from "../lib/whitelist";
 import {
   InputValidator,
@@ -223,9 +224,8 @@ export default {
   async update(req, res) {
     const { user, body } = req;
     try {
-      const { id: tokid } = jwt.verify(
+      const { id: tokid } = verifyJwt(
         req.headers.authorization.split(" ")[1],
-        config.jwt,
       );
       l("updating user", user.username, tokid);
       if (user.id !== tokid) fail("unauthorized");
