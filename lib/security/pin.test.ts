@@ -57,6 +57,11 @@ mock.module("../db", () => {
   return {
     db,
     default: db,
+    // Later test files keep this mock; EsploraService imports safeDb.
+    safeDb: {
+      get: (k: string) => db.get(k),
+      setEx: (k: string, ttl: number, v: string) => db.set(k, v, { EX: ttl }),
+    },
     async g(k: string) {
       const v = live(k)?.v;
       return v === undefined ? null : JSON.parse(v);
