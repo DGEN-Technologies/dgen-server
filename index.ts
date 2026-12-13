@@ -41,6 +41,7 @@ import health from "./routes/health";
 import metrics from "./routes/metrics";
 import webhook from "./routes/webhook";
 import esplora from "./routes/esplora";
+import swap from "./routes/swap";
 import { websocketManager } from "./lib/websocket/WebSocketManager";
 import { getClientIp } from "./lib/ip";
 
@@ -198,6 +199,25 @@ app.get("/lnurl/:id", lnurl.lnurl);
 app.get("/pay/:username", lnurl.pay);
 app.get("/pay/:username/:amount", lnurl.pay);
 // app.get("/lnurlw", lnurl.withdraw);
+
+// Swaps. The provider API key stays on this server (SWAPSPACE_API_KEY).
+// Signed-in users only, limited per user, so nobody can spend the key's
+// request allowance from outside the wallet.
+const swapLimit = (max: number) => ({
+  config: {
+    rateLimit: {
+      hook: "preHandler" as const,
+      max,
+      timeWindow: "1 minute",
+      keyGenerator: (req) =>
+        `swap:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+    },
+  },
+});
+app.get("/swap/currencies", { ...auth, ...swapLimit(20) }, swap.currencies);
+app.get("/swap/quote", { ...auth, ...swapLimit(30) }, swap.quote);
+app.post("/swap/exchange", { ...auth, ...swapLimit(6), bodyLimit: 8 * 1024 }, swap.create);
+app.get("/swap/exchange/:id", { ...auth, ...swapLimit(40) }, swap.status);
 
 // Webhook endpoints for Breez Lightning Address integration
 // notify is authenticated by a per-user HMAC token in the URL (see
