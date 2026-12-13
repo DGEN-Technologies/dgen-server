@@ -21,6 +21,15 @@ mock.module("../lib/db", () => {
   return {
     db,
     default: db,
+    // bun keeps module mocks for later test files, so anything they import
+    // from lib/db must exist here too (EsploraService uses safeDb).
+    safeDb: {
+      get: async (k: string) => store.get(k) ?? null,
+      setEx: async (k: string, _ttl: number, v: string) => {
+        store.set(k, v);
+        return "OK";
+      },
+    },
     async g(k: string) {
       const v = store.get(k);
       if (v === undefined) return null;
