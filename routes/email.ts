@@ -5,6 +5,15 @@ import { l, warn } from "../lib/logging";
 import { SESClient } from "@aws-sdk/client-ses";
 import { SendEmailCommand } from "@aws-sdk/client-ses";
 
+const escapeHtml = (v: unknown) =>
+  String(v ?? "")
+    .slice(0, 10_000)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
 export default {
   async send({ body }, res) {
     try {
@@ -22,7 +31,14 @@ export default {
         })
         .json();
 
-      if (success || response === config.adminpass) {
+      // The admin bypass only counts when an admin pass is actually set:
+      // with none set, a request with no token used to match it and skip the
+      // captcha.
+      const adminBypass =
+        typeof config.adminpass === "string" &&
+        config.adminpass.length >= 12 &&
+        response === config.adminpass;
+      if (success || adminBypass) {
         body.token = undefined;
 
         warn("support request from", email);
@@ -35,7 +51,7 @@ export default {
             },
             Message: {
               Body: {
-                Html: { Charset, Data: message.replace(/\n/g, "<br>") },
+                Html: { Charset, Data: escapeHtml(message).replace(/\n/g, "<br>") },
                 Text: { Charset, Data: message },
               },
               Subject: {
