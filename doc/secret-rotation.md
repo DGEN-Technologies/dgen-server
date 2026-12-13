@@ -14,7 +14,7 @@ exact steps.
 | BREEZ_WEBHOOK_SECRET | Lightning address payment notices | Move old value to BREEZ_WEBHOOK_SECRET_PREVIOUS, set new, deploy. Delete PREVIOUS after 30 days | None |
 | SESSION_SECRET | Server session cookie | Set new, deploy | None (JWT login is separate) |
 | ADMIN_PASSWORD | Admin-only actions | Set new (12+ characters), deploy | None |
-| SWAPSPACE_API_KEY | Swaps | New key from the swap provider, set, deploy, then disable the old key there | None |
+| SWAP_API_KEY | Swaps (provider set by SWAP_PROVIDER_URL) | New key from the swap provider, set, deploy, then disable the old key there | Open quotes need refreshing |
 | BREEZ_LNURL_PROXY_SECRET | name@dgentech.io addresses | Ask Breez for a new secret, set, deploy | Addresses pause for the few seconds between |
 | Redis password | All stored data | Railway Redis > Variables > regenerate; dgen-server picks it up by reference | Short reconnect |
 | ANTHROPIC_API_KEY (GitHub secret, ORBIT_SENTRY) | Auto-fix robot | New key, update the GitHub secret, revoke the old key | None |

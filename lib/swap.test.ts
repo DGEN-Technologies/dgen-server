@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 
-process.env.SWAPSPACE_API_KEY = "test-key";
+process.env.SWAP_API_KEY = "test-key";
+process.env.SWAP_PROVIDER_URL = "https://swap.example/api/v2/";
 
 const swap = await import("./swap");
 
@@ -19,7 +20,7 @@ let replies: Record<string, { status: number; body: unknown }> = {};
 
 const fake = async (url: string, init?: RequestInit) => {
   calls.push({ url, init });
-  const path = url.replace("https://api.swapspace.co/api/v2/", "").split("?")[0];
+  const path = url.replace("https://swap.example/api/v2/", "").split("?")[0];
   const r = replies[path] || { status: 404, body: { message: "nope" } };
   return new Response(JSON.stringify(r.body), { status: r.status });
 };
@@ -71,11 +72,13 @@ describe("currencies", () => {
 describe("quotes", () => {
   it("returns only existing quotes, best first", async () => {
     const q = await swap.getQuotes({ fromCurrency: "btc", fromNetwork: "ln", toCurrency: "usdc", toNetwork: "sol", amount: "0.001" });
-    expect(q.map((x) => x.partner)).toEqual(["b", "a"]);
+    expect(q.map((x) => x.partner)).toEqual([swap.routeId("b"), swap.routeId("a")]);
+    // Partner names never leave the server.
+    expect(JSON.stringify(q)).not.toContain('"b"');
     expect(q[0].rateId).toBe("rate-b");
     expect(calls.find((c) => c.url.includes("amounts"))!.url).toContain("routingType=public");
-    expect(q.find((x) => x.partner === "a")!.needsRefund).toBe(true);
-    expect(q.find((x) => x.partner === "b")!.needsRefund).toBe(false);
+    expect(q.find((x) => x.partner === swap.routeId("a"))!.needsRefund).toBe(true);
+    expect(q.find((x) => x.partner === swap.routeId("b"))!.needsRefund).toBe(false);
   });
 
   it("rejects unknown coins, same pair, bad amounts and injected codes", async () => {
@@ -95,16 +98,16 @@ describe("quotes", () => {
   });
 
   it("refuses when no key is set", async () => {
-    const old = process.env.SWAPSPACE_API_KEY;
-    process.env.SWAPSPACE_API_KEY = "";
+    const old = process.env.SWAP_API_KEY;
+    process.env.SWAP_API_KEY = "";
     await expect(swap.listCurrencies()).rejects.toThrow("not set up");
-    process.env.SWAPSPACE_API_KEY = old;
+    process.env.SWAP_API_KEY = old;
   });
 });
 
 describe("create exchange", () => {
   const good = {
-    partner: "b", fromCurrency: "btc", fromNetwork: "ln", toCurrency: "usdc", toNetwork: "sol",
+    partner: swap.routeId("b"), fromCurrency: "btc", fromNetwork: "ln", toCurrency: "usdc", toNetwork: "sol",
     amount: 0.001, fixed: true, rateId: "rate-b", address: SOL,
   };
 
@@ -161,6 +164,19 @@ describe("create exchange", () => {
     const ex = await swap.createExchange(good, { ip: "1.1.1.1" });
     expect(ex.from.preciseAmount).toBe("0.00100000");
     expect(swap.FINAL_STATUSES.has("expired")).toBe(false);
+  });
+
+  it("refuses a route id that matches no partner", async () => {
+    await expect(swap.createExchange({ ...good, partner: "r000000000000" }, { ip: "1.1.1.1" })).rejects.toThrow("no longer available");
+    await expect(swap.createExchange({ ...good, partner: "changenow" }, { ip: "1.1.1.1" })).rejects.toThrow("Pick a rate");
+  });
+
+  it("is off when the provider address is missing or not https", async () => {
+    const old = process.env.SWAP_PROVIDER_URL;
+    process.env.SWAP_PROVIDER_URL = "http://swap.example/api/v2/";
+    expect(swap.swapConfigured()).toBe(false);
+    process.env.SWAP_PROVIDER_URL = old;
+    expect(swap.swapConfigured()).toBe(true);
   });
 
   it("refuses odd swap ids before calling out", async () => {
