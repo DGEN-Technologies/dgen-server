@@ -42,6 +42,7 @@ import metrics from "./routes/metrics";
 import webhook from "./routes/webhook";
 import esplora from "./routes/esplora";
 import { lnProxy } from "./routes/lnproxy";
+import swap from "./routes/swap";
 import { websocketManager } from "./lib/websocket/WebSocketManager";
 import { getClientIp } from "./lib/ip";
 
@@ -74,7 +75,20 @@ app.get("/health/ready", health.readiness);
 
 app.get("/metrics", admin, metrics.metrics);
 
-app.post("/email", email.send);
+app.post(
+  "/email",
+  {
+    bodyLimit: 16 * 1024,
+    config: {
+      rateLimit: {
+        max: 5,
+        timeWindow: "10 minutes",
+        keyGenerator: (req) => getClientIp(req) || req.ip || "unknown",
+      },
+    },
+  },
+  email.send,
+);
 
 app.get("/fx", rates.fx);
 app.get("/rate", rates.last);
@@ -214,6 +228,24 @@ const lnProxyLimit = {
 app.get("/ln-proxy/.well-known/lnurlp/*", lnProxyLimit, lnProxy);
 app.get("/ln-proxy/lnurlp/*", lnProxyLimit, lnProxy);
 app.get("/ln-proxy/lnurlpay/*", lnProxyLimit, lnProxy);
+// Swaps. The provider API key stays on this server (SWAPSPACE_API_KEY).
+// Signed-in users only, limited per user, so nobody can spend the key's
+// request allowance from outside the wallet.
+const swapLimit = (max: number) => ({
+  config: {
+    rateLimit: {
+      hook: "preHandler" as const,
+      max,
+      timeWindow: "1 minute",
+      keyGenerator: (req) =>
+        `swap:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+    },
+  },
+});
+app.get("/swap/currencies", { ...auth, ...swapLimit(20) }, swap.currencies);
+app.get("/swap/quote", { ...auth, ...swapLimit(30) }, swap.quote);
+app.post("/swap/exchange", { ...auth, ...swapLimit(6), bodyLimit: 8 * 1024 }, swap.create);
+app.get("/swap/exchange/:id", { ...auth, ...swapLimit(40) }, swap.status);
 
 // Webhook endpoints for Breez Lightning Address integration
 // notify is authenticated by a per-user HMAC token in the URL (see
@@ -354,7 +386,20 @@ app.post("/enable2fa", auth, users.enable2fa);
 app.post("/2fa", auth, users.enable2fa); // Keep for backwards compatibility
 app.post("/user", auth, users.update);
 app.post("/reset", optional, users.reset);
-app.post("/upload/:type", users.upload);
+// Uploads and printer images need a signed-in user (audit: anyone could fill
+// the disk or write files), and are rate limited per user.
+const perUserLimit = (name: string, max: number) => ({
+  config: {
+    rateLimit: {
+      hook: "preHandler" as const,
+      max,
+      timeWindow: "1 minute",
+      keyGenerator: (req) =>
+        `${name}:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+    },
+  },
+});
+app.post("/upload/:type", { ...auth, ...perUserLimit("upload", 10) }, users.upload);
 
 // Handle preflight requests for public files
 app.options("/public/:filename", async (_, res) => {
@@ -514,7 +559,7 @@ app.post(
   },
   users.login,
 );
-app.post("/printer", users.printer);
+app.post("/printer", { ...auth, ...perUserLimit("printer", 5) }, users.printer);
 app.get("/challenge", users.challenge);
 // app.post("/nostrAuth", users.nostrAuth); // Nostr auth disabled
 app.get("/app/:pubkey", auth, users.app);

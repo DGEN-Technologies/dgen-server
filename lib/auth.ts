@@ -1,6 +1,7 @@
 import { getConfig } from "./config-loader";
 import { fail, getUser } from "./utils";
 import { requirePinIfSet } from "./security/pin";
+import { jwtSecretProvider } from "./security/secrets";
 import fastifyPassport from "@fastify/passport";
 import jwt from "passport-jwt";
 import jsonwebtoken from "jsonwebtoken";
@@ -73,7 +74,8 @@ export const jwtStrategy = new jwt.Strategy(
       jwt.ExtractJwt.fromAuthHeaderAsBearerToken(),
       (req) => (req.cookies ? req.cookies.token : null),
     ]),
-    secretOrKey: getConfig().jwt,
+    // Current secret, or JWT_SECRET_PREVIOUS during a rotation.
+    secretOrKeyProvider: jwtSecretProvider,
   },
   async (payload, next) => {
     const user = await getUser(payload.id);

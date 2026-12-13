@@ -80,10 +80,14 @@ export default {
     try {
       const { id } = req.params;
       const { body } = req;
-      if (!body.invoice?.tip || body.invoice.tip < 0) fail("Invalid tip");
+      const tip = Number(body?.invoice?.tip);
+      // Whole sats, positive, below 21M BTC.
+      if (!Number.isSafeInteger(tip) || tip <= 0 || tip > 2.1e15)
+        fail("Invalid tip");
 
       const invoice = await g(`invoice:${id}`);
-      invoice.tip = body.invoice.tip;
+      if (!invoice) fail("Invoice not found");
+      invoice.tip = tip;
       await s(`invoice:${id}`, invoice);
 
       res.send(invoice);
