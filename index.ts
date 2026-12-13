@@ -41,6 +41,7 @@ import health from "./routes/health";
 import metrics from "./routes/metrics";
 import webhook from "./routes/webhook";
 import esplora from "./routes/esplora";
+import { lnProxy } from "./routes/lnproxy";
 import swap from "./routes/swap";
 import { websocketManager } from "./lib/websocket/WebSocketManager";
 import { getClientIp } from "./lib/ip";
@@ -213,6 +214,20 @@ app.get("/pay/:username", lnurl.pay);
 app.get("/pay/:username/:amount", lnurl.pay);
 // app.get("/lnurlw", lnurl.withdraw);
 
+// Lightning addresses on dgentech.io: forwarded to Breez's LNURL server
+// (see routes/lnproxy.ts). Public by design, like any Lightning address.
+const lnProxyLimit = {
+  config: {
+    rateLimit: {
+      max: 300,
+      timeWindow: "1 minute",
+      keyGenerator: (req) => getClientIp(req) || req.ip || "unknown",
+    },
+  },
+};
+app.get("/ln-proxy/.well-known/lnurlp/*", lnProxyLimit, lnProxy);
+app.get("/ln-proxy/lnurlp/*", lnProxyLimit, lnProxy);
+app.get("/ln-proxy/lnurlpay/*", lnProxyLimit, lnProxy);
 // Swaps. The provider API key stays on this server (SWAPSPACE_API_KEY).
 // Signed-in users only, limited per user, so nobody can spend the key's
 // request allowance from outside the wallet.
