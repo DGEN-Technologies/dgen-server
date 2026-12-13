@@ -74,7 +74,20 @@ app.get("/health/ready", health.readiness);
 
 app.get("/metrics", admin, metrics.metrics);
 
-app.post("/email", email.send);
+app.post(
+  "/email",
+  {
+    bodyLimit: 16 * 1024,
+    config: {
+      rateLimit: {
+        max: 5,
+        timeWindow: "10 minutes",
+        keyGenerator: (req) => getClientIp(req) || req.ip || "unknown",
+      },
+    },
+  },
+  email.send,
+);
 
 app.get("/fx", rates.fx);
 app.get("/rate", rates.last);
@@ -358,7 +371,20 @@ app.post("/enable2fa", auth, users.enable2fa);
 app.post("/2fa", auth, users.enable2fa); // Keep for backwards compatibility
 app.post("/user", auth, users.update);
 app.post("/reset", optional, users.reset);
-app.post("/upload/:type", users.upload);
+// Uploads and printer images need a signed-in user (audit: anyone could fill
+// the disk or write files), and are rate limited per user.
+const perUserLimit = (name: string, max: number) => ({
+  config: {
+    rateLimit: {
+      hook: "preHandler" as const,
+      max,
+      timeWindow: "1 minute",
+      keyGenerator: (req) =>
+        `${name}:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+    },
+  },
+});
+app.post("/upload/:type", { ...auth, ...perUserLimit("upload", 10) }, users.upload);
 
 // Handle preflight requests for public files
 app.options("/public/:filename", async (_, res) => {
@@ -518,7 +544,7 @@ app.post(
   },
   users.login,
 );
-app.post("/printer", users.printer);
+app.post("/printer", { ...auth, ...perUserLimit("printer", 5) }, users.printer);
 app.get("/challenge", users.challenge);
 // app.post("/nostrAuth", users.nostrAuth); // Nostr auth disabled
 app.get("/app/:pubkey", auth, users.app);

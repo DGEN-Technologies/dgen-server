@@ -224,6 +224,14 @@ const sessionKey = (() => {
 
 app.register(fastifySecureSession, {
   key: sessionKey,
+  // Standard protections for the session cookie (audit finding).
+  cookie: {
+    path: "/",
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    maxAge: 24 * 60 * 60,
+  },
 });
 
 app.register((fastifyPassport as any).initialize());

@@ -83,8 +83,15 @@ export const authenticateNotify = (
   if (!secret) throw new WebhookAuthError(503, "webhook not configured");
   const userId = query?.user;
   const token = query?.token;
-  if (!isValidUserId(userId) || !verifyWebhookToken(secret, userId, token))
-    throw new WebhookAuthError(401, "unauthorized");
+  if (!isValidUserId(userId)) throw new WebhookAuthError(401, "unauthorized");
+  // During a rotation, links made with the previous secret still work.
+  const previous = env[`${WEBHOOK_SECRET_ENV}_PREVIOUS`];
+  const ok =
+    verifyWebhookToken(secret, userId, token) ||
+    (!!previous &&
+      previous.length >= MIN_SECRET_LENGTH &&
+      verifyWebhookToken(previous, userId, token));
+  if (!ok) throw new WebhookAuthError(401, "unauthorized");
   return userId;
 };
 

@@ -1,4 +1,5 @@
 import { FastifyInstance, FastifyRequest } from 'fastify';
+import { verifyJwt } from "../security/secrets";
 import jwt from 'jsonwebtoken';
 import { tokenIsCurrent } from "../auth";
 import { WebSocket } from 'ws';
@@ -383,12 +384,7 @@ export class WebSocketManager extends EventEmitter {
     if (!connection) return false;
 
     try {
-      const decoded = await new Promise<any>((resolve, reject) => {
-        jwt.verify(token, getConfig().jwt, (error, decoded) => {
-          if (error) reject(error);
-          else resolve(decoded);
-        });
-      });
+      const decoded = verifyJwt(token);
 
       const user = await getUser(decoded.id);
       if (!user) {
