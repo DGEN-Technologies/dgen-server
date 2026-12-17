@@ -7,6 +7,7 @@ import { InputValidator } from "./middleware/security";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { got } from "got";
 import { getPublicKey, nip19 } from "nostr-tools";
+import { recordTermsAcceptance } from "./terms";
 import { encrypt as nip49encrypt } from "nostr-tools/nip49";
 import { authenticator } from "otplib";
 import { v4 } from "uuid";
@@ -97,6 +98,13 @@ export default async (user, ip) => {
 
   // Wallet seed generation is handled by browser SDK (dgen-ui)
   // Server does NOT generate, store, or manage wallet mnemonics
+
+  // Remember which Terms version the user accepted at signup, if the
+  // wallet sent a valid one. Older wallet versions send nothing.
+  if (!recordTermsAcceptance(user, user.termsVersion)) {
+    delete user.termsVersion;
+    delete user.termsAcceptedAt;
+  }
 
   // Store user data
   await db.multi()

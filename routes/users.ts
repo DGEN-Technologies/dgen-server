@@ -15,6 +15,11 @@ import { getClientIp } from "../lib/ip";
 import { verifyJwt } from "../lib/security/secrets";
 import whitelist from "../lib/whitelist";
 import {
+  normalizeTermsVersion,
+  recordTermsAcceptance,
+  termsFieldsForResponse,
+} from "../lib/terms";
+import {
   InputValidator,
   loginRateLimiter,
   twoFactorRateLimiter,
@@ -79,8 +84,10 @@ export default {
       user.prompt = !!user.prompt;
       if (user.pubkey) user.npub = nip19.npubEncode(user.pubkey);
 
-      const response = pick(user, whitelist);
-      
+      // Always include the terms fields (empty for older accounts) so the
+      // wallet can tell an updated server from an older one.
+      const response = { ...pick(user, whitelist), ...termsFieldsForResponse(user) };
+
       res.send(response);
     } catch (e) {
       console.error("Failed to fetch user:", e.message);
@@ -161,7 +168,14 @@ export default {
       if (!body.user) fail("no user object provided");
       let { user } = body;
 
-      const fields = ["pubkey", "password", "username", "picture", "fresh"];
+      const fields = [
+        "pubkey",
+        "password",
+        "username",
+        "picture",
+        "fresh",
+        "termsVersion",
+      ];
       user = await register(pick(user, fields), ip);
 
       const token = signToken(user);
@@ -1118,5 +1132,33 @@ export default {
     const lightning = await g(`credit:lightning:${id}`);
     const liquid = await g(`credit:liquid:${id}`);
     res.send({ bitcoin, lightning, liquid });
+  },
+};
+
+// Records that the signed-in user accepted a Terms version.
+export const terms = {
+  async accept(req, res) {
+    const { user, body } = req;
+    try {
+      if (!user) return res.code(401).send({ error: "Unauthorized" });
+      const version = normalizeTermsVersion(body?.termsVersion);
+      if (!version) {
+        return res
+          .code(400)
+          .send({ error: "termsVersion must be a date like YYYY-MM-DD" });
+      }
+      // Load the latest record so a concurrent profile change is not lost.
+      const current = (await getUser(user.id)) || user;
+      recordTermsAcceptance(current, version);
+      await s(`user:${current.id}`, current);
+      res.send({
+        ok: true,
+        termsVersion: current.termsVersion,
+        termsAcceptedAt: current.termsAcceptedAt,
+      });
+    } catch (e) {
+      err("problem saving terms acceptance", e.message);
+      res.code(500).send({ error: "Could not save terms acceptance" });
+    }
   },
 };
