@@ -35,7 +35,7 @@ import locations from "./routes/locations";
 import rates from "./routes/rates";
 import shopify from "./routes/shopify";
 import square from "./routes/square";
-import users from "./routes/users";
+import users, { terms } from "./routes/users";
 import wallet from "./routes/wallet";
 import health from "./routes/health";
 import metrics from "./routes/metrics";
@@ -385,6 +385,7 @@ app.post("/disable2fa", auth, users.disable2fa);
 app.post("/enable2fa", auth, users.enable2fa);
 app.post("/2fa", auth, users.enable2fa); // Keep for backwards compatibility
 app.post("/user", auth, users.update);
+app.post("/terms/accept", auth, terms.accept);
 app.post("/reset", optional, users.reset);
 // Uploads and printer images need a signed-in user (audit: anyone could fill
 // the disk or write files), and are rate limited per user.
