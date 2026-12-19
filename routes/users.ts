@@ -4,6 +4,7 @@ import { join } from "node:path";
 import config from "../config";
 import { requirePin, signToken } from "../lib/auth";
 import { db, g, ga, s, safeDb } from "../lib/db";
+import { completeVerification, saveVerification } from "../lib/emailVerify";
 import { err, l, warn } from "../lib/logging";
 import { mail, templates } from "../lib/mail";
 import { getNostrUser, getProfile } from "../lib/nostr";
@@ -15,7 +16,6 @@ import { getClientIp } from "../lib/ip";
 import { verifyJwt } from "../lib/security/secrets";
 import whitelist from "../lib/whitelist";
 
-const VERIFY_TTL_SECONDS = 24 * 60 * 60;
 import {
   normalizeTermsVersion,
   recordTermsAcceptance,
@@ -866,20 +866,7 @@ export default {
       }
 
       const code = v4();
-      // Verification links expire after 24 hours (security review M4).
-      // Only the newest link works: asking again, for example to change to
-      // a different email, cancels the link sent before.
-      const earlier = await g(`verifyuser:${id}`);
-      if (typeof earlier === "string" && earlier)
-        await db.del(`verify:${earlier}`);
-      await db.set(
-        `verify:${code}`,
-        JSON.stringify({ id, email }),
-        { EX: VERIFY_TTL_SECONDS },
-      );
-      await db.set(`verifyuser:${id}`, JSON.stringify(code), {
-        EX: VERIFY_TTL_SECONDS,
-      });
+      await saveVerification(id, email, code);
       const link = `${config.url}/verify/${code}`;
       const subject = "Email Verification";
 
@@ -901,30 +888,7 @@ export default {
       params: { code },
     } = req;
     try {
-      const pending = await g(`verify:${code}`);
-      if (!pending?.id) fail("verification failed");
-      const { id, email } = pending;
-      const user = await g(`user:${id}`);
-      if (!user) fail("verification failed");
-      // An older link must not undo a newer email change (security review M4).
-      const latest = await g(`verifyuser:${id}`);
-      if (latest !== code) {
-        await db.del(`verify:${code}`);
-        fail("verification failed");
-      }
-      // The previous email must stop working for password resets, and a
-      // link can only be used once (security review M4).
-      const previous = typeof user.email === "string" ? user.email : "";
-      if (previous && previous.toLowerCase() !== email.toLowerCase()) {
-        const mapped = await g(`email:${previous.toLowerCase()}`);
-        if (mapped === id) await db.del(`email:${previous.toLowerCase()}`);
-      }
-      user.email = email;
-      user.verified = true;
-      await s(`user:${id}`, user);
-      await s(`email:${email.toLowerCase()}`, id);
-      await db.del(`verify:${code}`);
-      await db.del(`verifyuser:${id}`);
+      const user = await completeVerification(code);
 
       res.send(pick(user, whitelist));
     } catch (e) {
