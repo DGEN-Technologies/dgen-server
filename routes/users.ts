@@ -867,11 +867,19 @@ export default {
 
       const code = v4();
       // Verification links expire after 24 hours (security review M4).
+      // Only the newest link works: asking again, for example to change to
+      // a different email, cancels the link sent before.
+      const earlier = await g(`verifyuser:${id}`);
+      if (typeof earlier === "string" && earlier)
+        await db.del(`verify:${earlier}`);
       await db.set(
         `verify:${code}`,
         JSON.stringify({ id, email }),
         { EX: VERIFY_TTL_SECONDS },
       );
+      await db.set(`verifyuser:${id}`, JSON.stringify(code), {
+        EX: VERIFY_TTL_SECONDS,
+      });
       const link = `${config.url}/verify/${code}`;
       const subject = "Email Verification";
 
@@ -898,6 +906,12 @@ export default {
       const { id, email } = pending;
       const user = await g(`user:${id}`);
       if (!user) fail("verification failed");
+      // An older link must not undo a newer email change (security review M4).
+      const latest = await g(`verifyuser:${id}`);
+      if (latest !== code) {
+        await db.del(`verify:${code}`);
+        fail("verification failed");
+      }
       // The previous email must stop working for password resets, and a
       // link can only be used once (security review M4).
       const previous = typeof user.email === "string" ? user.email : "";
@@ -910,6 +924,7 @@ export default {
       await s(`user:${id}`, user);
       await s(`email:${email.toLowerCase()}`, id);
       await db.del(`verify:${code}`);
+      await db.del(`verifyuser:${id}`);
 
       res.send(pick(user, whitelist));
     } catch (e) {
