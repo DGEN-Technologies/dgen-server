@@ -31,14 +31,9 @@ export default {
         })
         .json();
 
-      // The admin bypass only counts when an admin pass is actually set:
-      // with none set, a request with no token used to match it and skip the
-      // captcha.
-      const adminBypass =
-        typeof config.adminpass === "string" &&
-        config.adminpass.length >= 12 &&
-        response === config.adminpass;
-      if (success || adminBypass) {
+      // The admin password is no longer accepted in place of the captcha
+      // (security review M13): comparing it here let anyone guess it.
+      if (success) {
         body.token = undefined;
 
         warn("support request from", email);
