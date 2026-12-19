@@ -39,6 +39,10 @@ export default {
       if (!item.id) {
         item.id = v4();
         await db.lPush(`${id}:items`, item.id);
+      } else {
+        // Only the owner can change an existing item (security review M7).
+        const owned = await db.lPos(`${id}:items`, String(item.id));
+        if (owned === null || owned === undefined) fail("item not found");
       }
 
       if (!parseFloat(item.price)) fail("Invalid price");

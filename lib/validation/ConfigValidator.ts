@@ -76,11 +76,22 @@ export function validateConfiguration(): void {
     }
 
     validateProductionSpecific(errors, warnings);
+
+    if (
+      process.env.SESSION_SECRET &&
+      process.env.SESSION_SECRET === PUBLIC_EXAMPLE_SECRET
+    ) {
+      errors.push(
+        'SESSION_SECRET must not use the public example value from .env.example',
+      );
+    }
   }
 
-  if (errors.length > 0 || numericEnvErrors.length > 0) {
+  const uniqueErrors = [...new Set(errors)];
+
+  if (uniqueErrors.length > 0 || numericEnvErrors.length > 0) {
     console.error('\n❌ CONFIGURATION ERRORS:');
-    errors.forEach(error => console.error(`  - ${error}`));
+    uniqueErrors.forEach(error => console.error(`  - ${error}`));
     numericEnvErrors.forEach(error => console.error(`  - ${error}`));
     console.error('\nApplication cannot start with invalid configuration.\n');
     exit(1);
@@ -92,6 +103,9 @@ export function validateConfiguration(): void {
     console.warn('');
   }
 }
+
+const PUBLIC_EXAMPLE_SECRET =
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 function validateSecureVariable(
   varName: string,
@@ -105,6 +119,11 @@ function validateSecureVariable(
 
   switch (varName) {
     case 'JWT_SECRET':
+      // The example value shipped in .env.example is public, so it must
+      // never be used as a real secret (security review M14).
+      if (value === PUBLIC_EXAMPLE_SECRET) {
+        errors.push(`${varName} must not use the public example value from .env.example`);
+      }
       if (value.length < 64) {
         errors.push(`${varName} must be at least 64 characters`);
       }

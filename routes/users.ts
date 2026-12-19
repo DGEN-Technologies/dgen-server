@@ -4,6 +4,7 @@ import { join } from "node:path";
 import config from "../config";
 import { requirePin, signToken } from "../lib/auth";
 import { db, g, ga, s, safeDb } from "../lib/db";
+import { completeVerification, saveVerification } from "../lib/emailVerify";
 import { err, l, warn } from "../lib/logging";
 import { mail, templates } from "../lib/mail";
 import { getNostrUser, getProfile } from "../lib/nostr";
@@ -14,6 +15,7 @@ import { bail, fail, fields, getUser, pick } from "../lib/utils";
 import { getClientIp } from "../lib/ip";
 import { verifyJwt } from "../lib/security/secrets";
 import whitelist from "../lib/whitelist";
+
 import {
   normalizeTermsVersion,
   recordTermsAcceptance,
@@ -206,7 +208,6 @@ export default {
     user.twofa = false;
     await s(`user:${id}`, user);
     emit(username, "user", pick(user, whitelist));
-    emit(username, "otpsecret", user.otpsecret);
     l("disabled 2fa", username);
     res.send({});
   },
@@ -469,7 +470,12 @@ export default {
         l("logged in", username, ip);
 
       const token = signToken(user);
-      res.cookie("token", token, { expires: new Date(Date.now() + 432000000) });
+      res.cookie("token", token, {
+        expires: new Date(Date.now() + 432000000),
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+      });
       user = pick(user, whitelist);
       res.send({ user, token });
     } catch (e) {
@@ -537,7 +543,12 @@ export default {
       l("nostr login", username, ip);
 
       const token = signToken(user);
-      res.cookie("token", token, { expires: new Date(Date.now() + 432000000) });
+      res.cookie("token", token, {
+        expires: new Date(Date.now() + 432000000),
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+      });
       user = pick(user, whitelist);
       res.send({ user, token });
     } catch (e) {
@@ -789,12 +800,8 @@ export default {
 
     if (!user) fail("user not found");
 
-    warn(
-      "password reset",
-      user.username,
-      code,
-      getClientIp(req) ?? "unknown",
-    );
+    // The reset code is a secret, so it is not written to the log.
+    warn("password reset", user.username, getClientIp(req) ?? "unknown");
 
     try {
       clearPin(user);
@@ -837,9 +844,9 @@ export default {
     const {
       body: { username: _ },
     } = req;
-    // if (username === config.mqtt2.username) res.send({ ok: true }); // MQTT disabled
-    // else bail(res, "unauthorized");
-    res.send({ ok: true });
+    // MQTT is not used, so this broker auth webhook never grants access
+    // (security review L5).
+    bail(res, "unauthorized");
   },
 
   async request(req, res) {
@@ -859,7 +866,7 @@ export default {
       }
 
       const code = v4();
-      await s(`verify:${code}`, { id, email });
+      await saveVerification(id, email, code);
       const link = `${config.url}/verify/${code}`;
       const subject = "Email Verification";
 
@@ -881,13 +888,7 @@ export default {
       params: { code },
     } = req;
     try {
-      const { id, email } = await g(`verify:${code}`);
-      if (!id) fail("verification failed");
-      const user = await g(`user:${id}`);
-      user.email = email;
-      user.verified = true;
-      await s(`user:${id}`, user);
-      await s(`email:${email.toLowerCase()}`, id);
+      const user = await completeVerification(code);
 
       res.send(pick(user, whitelist));
     } catch (e) {
@@ -1047,7 +1048,8 @@ export default {
 
       const { user } = req;
       const uid = user.id;
-      let app = await g(pubkey);
+      // Apps are stored under app:<pubkey> (security review M8).
+      let app = await g(`app:${pubkey}`);
 
       if (app && uid !== app.uid) fail("Unauthorized");
       if (secret) pubkey = getPublicKey(secret);
@@ -1082,7 +1084,7 @@ export default {
       const { user } = req;
       const uid = user.id;
       const { pubkey } = req.body;
-      const app = await g(pubkey);
+      const app = await g(`app:${pubkey}`);
       if (app && uid !== app.uid) fail("Unauthorized");
       await safeDb.sRem(`${uid}:apps`, pubkey);
       await safeDb.del(`app:${pubkey}`);
