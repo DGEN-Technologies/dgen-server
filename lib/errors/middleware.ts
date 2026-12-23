@@ -1,199 +1,63 @@
 import { FastifyReply, FastifyRequest } from "fastify";
-import { ErrorRecoveryManager, ErrorType, ErrorSeverity } from "./ErrorRecoveryManager";
-import { initializeServices } from "../services";
-import { sanitizeError } from "../middleware/security";
 
-export interface ErrorResponse {
-  success: false;
-  error: {
-    message: string;
-    type: string;
-    severity: string;
-    errorId: string;
-    retryable?: boolean;
-  };
-}
+/**
+ * Shared error handler for errors that reach Fastify itself, such as the
+ * rate-limit plugin rejecting a request (429), invalid JSON bodies (400),
+ * bodies that are too large (413), or validation errors marked with a 4xx
+ * statusCode (see failValidation in lib/utils.ts).
+ *
+ * The previous version imported modules that are not part of this repo, so
+ * every error that reached it crashed the handler and became HTTP 500.
+ * This version keeps the error's own 4xx status, and never leaks internal
+ * error details for 5xx responses.
+ */
+
+const STATUS_TEXT: Record<number, string> = {
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  405: "Method Not Allowed",
+  406: "Not Acceptable",
+  409: "Conflict",
+  413: "Payload Too Large",
+  415: "Unsupported Media Type",
+  422: "Invalid Input",
+  429: "Too Many Requests",
+};
 
 export async function errorHandler(
-  error: Error,
+  error: any,
   request: FastifyRequest,
-  reply: FastifyReply
+  reply: FastifyReply,
 ): Promise<void> {
-  try {
-    const injector = initializeServices();
-    const errorRecoveryManager = injector.getErrorRecoveryManager();
-    
-    const userId = (request as any).user?.id;
-    const operation = `${request.method} ${request.url}`;
-    
-    const errorType = errorRecoveryManager.classifyError(error);
-    const userMessage = errorRecoveryManager.getUserFriendlyMessage(error);
-    const errorId = `err_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    
-    const severity = determineSeverityForHttp(error, errorType);
-    const statusCode = getHttpStatusCode(error, errorType);
+  const raw = Number(error?.statusCode ?? error?.status);
+  const statusCode =
+    Number.isInteger(raw) && raw >= 400 && raw <= 599 ? raw : 500;
 
-    const isRetryable = isRetryableError(errorType, error);
-
-    const isDevelopment = process.env.NODE_ENV === 'development';
-    const sanitized = sanitizeError(error, isDevelopment);
-
-    const response: ErrorResponse = {
-      success: false,
-      error: {
-        message: sanitized.message || userMessage,
-        type: errorType,
-        severity,
-        errorId,
-        retryable: isRetryable
-      }
-    };
-
-    if (isDevelopment) {
-      (response.error as any).details = sanitized.details || {
-        originalMessage: error.message,
-        stack: error.stack,
-        operation
-      };
-    }
-
-    reply.status(sanitized.statusCode || statusCode).send(response);
-
-    const logger = injector.getLogger();
-    logger.error({
-      errorId,
-      errorType,
-      severity,
-      operation,
-      userId,
-      message: error.message,
-      stack: error.stack,
+  if (statusCode >= 500) {
+    request.log?.error?.(
+      { err: error, url: request.url, method: request.method },
+      "request failed",
+    );
+    reply.status(statusCode).send({
       statusCode,
-      userAgent: request.headers['user-agent'],
-      ip: request.ip
+      error: "Internal Server Error",
+      message: "Something went wrong. Please try again.",
     });
+    return;
+  }
 
-  } catch (handlerError) {
-    console.error('Error in error handler:', handlerError);
-    
-    reply.status(500).send({
-      success: false,
-      error: {
-        message: "An unexpected error occurred",
-        type: "system",
-        severity: "high",
-        errorId: `fallback_${Date.now()}`
-      }
-    });
-  }
-}
-
-function determineSeverityForHttp(error: Error, errorType: ErrorType): string {
-  const message = error.message.toLowerCase();
-  
-  if (message.includes('critical') || 
-      message.includes('fatal') || 
-      message.includes('corrupt')) {
-    return ErrorSeverity.Critical;
-  }
-  
-  if (errorType === ErrorType.Network || errorType === ErrorType.Sdk) {
-    return ErrorSeverity.High;
-  }
-  
-  if (errorType === ErrorType.User) {
-    return ErrorSeverity.Low;
-  }
-  
-  return ErrorSeverity.Medium;
-}
-
-function getHttpStatusCode(error: Error, errorType: ErrorType): number {
-  const message = error.message.toLowerCase();
-  
-  if (message.includes('unauthorized') || message.includes('not authenticated')) {
-    return 401;
-  }
-  
-  if (message.includes('forbidden') || message.includes('not authorized')) {
-    return 403;
-  }
-  
-  if (message.includes('not found')) {
-    return 404;
-  }
-  
-  if (message.includes('timeout')) {
-    return 408;
-  }
-  
-  if (message.includes('too many requests')) {
-    return 429;
-  }
-  
-  if (errorType === ErrorType.User) {
-    return 400; // Bad Request
-  }
-  
-  if (errorType === ErrorType.Network) {
-    return 502; // Bad Gateway
-  }
-  
-  if (errorType === ErrorType.Sdk) {
-    return 503; // Service Unavailable
-  }
-  
-  return 500; // Internal Server Error
-}
-
-function isRetryableError(errorType: ErrorType, error: Error): boolean {
-  if (errorType === ErrorType.User) {
-    return false;
-  }
-  
-  const message = error.message.toLowerCase();
-  
-  if (message.includes('invalid') && 
-      !message.includes('network') && 
-      !message.includes('connection')) {
-    return false;
-  }
-  
-  return errorType === ErrorType.Network || 
-         errorType === ErrorType.Sdk ||
-         errorType === ErrorType.System;
-}
-
-export function wrapAsyncRoute(
-  routeHandler: (request: FastifyRequest, reply: FastifyReply) => Promise<any>
-) {
-  return async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      return await routeHandler(request, reply);
-    } catch (error) {
-      await errorHandler(error as Error, request, reply);
-    }
+  // Client errors: keep the message the plugin or validator set (for
+  // example the rate-limit message with its retry time).
+  const body: Record<string, unknown> = {
+    statusCode,
+    error: STATUS_TEXT[statusCode] || error?.error || "Bad Request",
+    message:
+      typeof error?.message === "string" && error.message
+        ? error.message
+        : STATUS_TEXT[statusCode] || "Bad Request",
   };
-}
-
-export function withErrorRecovery(
-  operationName: string,
-  userId?: string
-) {
-  return function (target: any, propertyName: string, descriptor: PropertyDescriptor) {
-    const method = descriptor.value;
-    
-    descriptor.value = async function (...args: any[]) {
-      const injector = initializeServices();
-      const errorRecoveryManager = injector.getErrorRecoveryManager();
-      
-      return await errorRecoveryManager.withErrorRecovery(
-        () => method.apply(this, args),
-        operationName,
-        userId
-      );
-    };
-    
-    return descriptor;
-  };
+  if (error?.retryAfter !== undefined) body.retryAfter = error.retryAfter;
+  reply.status(statusCode).send(body);
 }

@@ -8,12 +8,56 @@ const config = getConfig();
 // Redis operation timeout to prevent hanging requests when Redis is disconnected
 const REDIS_TIMEOUT_MS = 5000;
 
-function withTimeout<T>(promise: Promise<T>, operation: string): Promise<T> {
+// The archive Redis only holds legacy "locked balance" values. When
+// ARCHIVE_REDIS_URL is not set (or blank), there is no archive to read, so
+// archive reads return null right away instead of waiting on a connection.
+export const archiveConfigured = (): boolean =>
+  typeof process.env.ARCHIVE_REDIS_URL === "string" &&
+  process.env.ARCHIVE_REDIS_URL.trim() !== "";
+
+// Short timeout so a slow or unreachable archive never stalls a request for
+// the normal 5 second Redis timeout.
+export const ARCHIVE_TIMEOUT_MS = 500;
+// After this many archive failures in a row, stop calling the archive for a
+// cooldown window and fall back right away (circuit breaker).
+export const ARCHIVE_FAILURE_THRESHOLD = 3;
+export const ARCHIVE_COOLDOWN_MS = 30_000;
+
+const archiveBreaker = {
+  failures: 0,
+  openUntil: 0,
+};
+
+export function resetArchiveBreaker(): void {
+  archiveBreaker.failures = 0;
+  archiveBreaker.openUntil = 0;
+}
+
+export function archiveCircuitOpen(now = Date.now()): boolean {
+  return now < archiveBreaker.openUntil;
+}
+
+function archiveFailed(): void {
+  archiveBreaker.failures += 1;
+  if (archiveBreaker.failures >= ARCHIVE_FAILURE_THRESHOLD) {
+    archiveBreaker.openUntil = Date.now() + ARCHIVE_COOLDOWN_MS;
+    archiveBreaker.failures = 0;
+    warn(
+      "Archive Redis failed " + ARCHIVE_FAILURE_THRESHOLD + " times in a row, skipping it for " + ARCHIVE_COOLDOWN_MS / 1000 + "s",
+    );
+  }
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  operation: string,
+  timeoutMs = REDIS_TIMEOUT_MS,
+): Promise<T> {
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   const timeout = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(
       () => reject(new Error(`Redis timeout: ${operation}`)),
-      REDIS_TIMEOUT_MS,
+      timeoutMs,
     );
   });
   return Promise.race([promise, timeout]).finally(() => {
@@ -132,7 +176,8 @@ const dbReconnect = createReconnectHandler(db, "db");
 const archiveReconnect = createReconnectHandler(archive, "archive");
 
 dbReconnect();
-archiveReconnect();
+// Only keep an archive connection when an archive is configured.
+if (archiveConfigured()) archiveReconnect();
 
 db.on("error", (e) => {
   if (e.message.startsWith("getaddr")) return;
@@ -150,6 +195,7 @@ archive.on("error", (e) => {
 });
 
 archive.on("end", () => {
+  if (!archiveConfigured()) return;
   warn("Redis archive connection ended, attempting reconnect...");
   setTimeout(archiveReconnect, 1000);
 });
@@ -173,7 +219,23 @@ export function s(k: string, v: any): Promise<void> {
 }
 
 export async function ga(k: string): Promise<any> {
-  const v = await withTimeout(archive.get(k), `archive get ${k}`);
+  // No archive configured: nothing is locked, answer immediately.
+  if (!archiveConfigured()) return null;
+  // Circuit open after repeated failures: fall back immediately.
+  if (archiveCircuitOpen())
+    throw new Error("Archive Redis unavailable (circuit open)");
+  let v: string | null;
+  try {
+    v = await withTimeout(
+      archive.get(k),
+      `archive get ${k}`,
+      ARCHIVE_TIMEOUT_MS,
+    );
+  } catch (e) {
+    archiveFailed();
+    throw e;
+  }
+  archiveBreaker.failures = 0;
   try {
     return JSON.parse(v);
   } catch (e) {
@@ -182,6 +244,7 @@ export async function ga(k: string): Promise<any> {
 }
 
 export function sa(k: string, v: any): Promise<void> {
+  if (!archiveConfigured()) return Promise.resolve();
   if (k === "user:null" || k === "user:undefined") {
     warn("###### NULL USER #######");
     console.trace();
@@ -189,6 +252,7 @@ export function sa(k: string, v: any): Promise<void> {
   return withTimeout(
     archive.set(k, JSON.stringify(v)),
     `archive set ${k}`,
+    ARCHIVE_TIMEOUT_MS,
   ).catch((error) => {
     err("redis archive write failed (sa)", k, error?.message || error);
   });
