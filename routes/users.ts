@@ -26,6 +26,13 @@ import {
   loginRateLimiter,
   twoFactorRateLimiter,
 } from "../lib/middleware/security";
+import {
+  MIN_PASSWORD_LENGTH,
+  accountActionRateLimiter,
+  emailRateLimiter,
+  isStrongEnoughPassword,
+  registerRateLimiter,
+} from "../lib/security/accountLimits";
 import { $ } from "bun";
 import jwt from "jsonwebtoken";
 import { getPublicKey, nip19, verifyEvent } from "nostr-tools";
@@ -167,8 +174,21 @@ export default {
       if (!ip) {
         return res.code(400).send({ error: "Client IP unavailable" });
       }
+      // Strict per-IP limit on sign-ups (security audit M-1).
+      const registerCheck = registerRateLimiter.check(ip);
+      if (!registerCheck.allowed) {
+        warn("register rate limit exceeded", `from IP ${ip}`);
+        return res.code(429).send({
+          error: "Too many sign-ups, please try again later",
+          retryAfter: Math.ceil((registerCheck.resetAt! - Date.now()) / 1000),
+        });
+      }
       if (!body.user) fail("no user object provided");
       let { user } = body;
+
+      // A password is required and must be at least 10 characters (audit M-3, L-4).
+      if (!isStrongEnoughPassword(user?.password))
+        fail(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
 
       const fields = [
         "pubkey",
@@ -180,11 +200,9 @@ export default {
       ];
       user = await register(pick(user, fields), ip);
 
+      // Registration already returns a login token, so the login limiter is
+      // not reset here (doing so let attackers clear their lockout, audit M-1).
       const token = signToken(user);
-
-      // Reset rate limiter for this IP after successful registration
-      // This allows the auto-login to succeed without counting against rate limits
-      loginRateLimiter.reset(ip);
 
       l("registered new user", user.username);
 
@@ -201,8 +219,19 @@ export default {
       body: { token },
     } = req;
     const { id, twofa, username, otpsecret } = user;
-    if (twofa && !authenticator.check(token, otpsecret)) {
-      return res.code(401).send("2fa required");
+    if (twofa) {
+      // Limit guesses of the 6-digit code per account (security audit M-2).
+      const check = twoFactorRateLimiter.check(`disable:${id}`);
+      if (!check.allowed) {
+        return res.code(429).send({
+          error: "Too many 2FA attempts",
+          retryAfter: Math.ceil((check.resetAt! - Date.now()) / 1000),
+        });
+      }
+      if (!authenticator.check(token, otpsecret)) {
+        return res.code(401).send("2fa required");
+      }
+      twoFactorRateLimiter.reset(`disable:${id}`);
     }
 
     user.twofa = false;
@@ -219,8 +248,17 @@ export default {
         body: { token },
       } = req;
       const { id, otpsecret, username } = user;
+      // Limit guesses of the 6-digit code per account (security audit M-2).
+      const check = twoFactorRateLimiter.check(`enable:${req.user.id}`);
+      if (!check.allowed) {
+        return res.code(429).send({
+          error: "Too many 2FA attempts",
+          retryAfter: Math.ceil((check.resetAt! - Date.now()) / 1000),
+        });
+      }
       const isValid = authenticator.check(token, otpsecret);
       if (isValid) {
+        twoFactorRateLimiter.reset(`enable:${req.user.id}`);
         user.twofa = true;
         await s(`user:${id}`, user);
         emit(username, "user", pick(user, whitelist));
@@ -325,14 +363,15 @@ export default {
 
       // Email changes go through /request + /verify, 2FA through /2fa and
       // /disable2fa (both checked). Seeds are never stored on the server.
+      // Unused custodial and merchant fields (autowithdraw, destination,
+      // shopifyStore, shopifyToken, nsec, tokens) can no longer be set
+      // here (security audit M-3).
       const attributes = [
         "about",
-        "autowithdraw",
         "banner",
         "bip353Address",
         "currencies",
         "currency",
-        "destination",
         "display",
         "fiat",
         "language",
@@ -342,16 +381,12 @@ export default {
         "memoPrompt",
         "nip5",
         "notify",
-        "nsec",
         "picture",
         "prompt",
         "push",
         "reserve",
-        "shopifyStore",
-        "shopifyToken",
         "threshold",
         "tip",
-        "tokens",
       ];
 
       for (const a of attributes) {
@@ -362,6 +397,9 @@ export default {
 
       user.fresh = false;
       user.tip = Math.max(0, Math.min(1000, parseInt(user.tip)));
+
+      if (password && !isStrongEnoughPassword(password))
+        fail(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
 
       if (password && password === confirm) {
         // Changing an existing password needs the current one, so a stolen
@@ -422,11 +460,19 @@ export default {
         return res.code(400).send({ error: "Client IP unavailable" });
       }
       const rateLimitCheck = loginRateLimiter.check(ip);
-      if (!rateLimitCheck.allowed) {
+      // Also throttle per target username, so guesses against one account
+      // spread over many IPs are still slowed down (security audit M-1).
+      const userLimitKey = `loginuser:${username.toLowerCase()}`;
+      const userRateLimitCheck = loginRateLimiter.check(userLimitKey);
+      if (!rateLimitCheck.allowed || !userRateLimitCheck.allowed) {
         warn(`Login rate limit exceeded for IP ${ip}`, username);
+        const resetAt = Math.max(
+          rateLimitCheck.resetAt || 0,
+          userRateLimitCheck.resetAt || 0,
+        );
         return res.code(429).send({
           error: "Too many login attempts",
-          retryAfter: Math.ceil((rateLimitCheck.resetAt! - Date.now()) / 1000)
+          retryAfter: Math.ceil((resetAt - Date.now()) / 1000)
         });
       }
 
@@ -465,6 +511,7 @@ export default {
 
       // Only clear the login limiter once the whole login (incl. 2FA) passed
       loginRateLimiter.reset(ip);
+      loginRateLimiter.reset(userLimitKey);
 
       if (username !== "admin")
         l("logged in", username, ip);
@@ -600,6 +647,15 @@ export default {
 
     try {
       if (!password) fail("password not provided");
+      // Per-account limit so a stolen session cannot keep guessing the
+      // current password (security audit M-2).
+      const check = accountActionRateLimiter.check(`password:${user.id}`);
+      if (!check.allowed) {
+        return res.code(429).send({
+          error: "Too many tries. Wait and retry.",
+          retryAfter: Math.ceil((check.resetAt! - Date.now()) / 1000),
+        });
+      }
       res.send(await Bun.password.verify(password, user.password));
     } catch (e) {
       bail(res, e.message);
@@ -790,6 +846,23 @@ export default {
     let id;
     let user;
 
+    // Per-IP and per-code limits on reset attempts (security audit M-2).
+    const resetIp = getClientIp(req) || req.ip || "unknown";
+    const ipCheck = emailRateLimiter.check(`reset:ip:${resetIp}`);
+    const codeCheck = emailRateLimiter.check(
+      `reset:code:${admin ? `admin:${String(username || "").toLowerCase()}` : String(code || "")}`,
+    );
+    if (!ipCheck.allowed || !codeCheck.allowed) {
+      return res.code(429).send({
+        error: "Too many tries. Wait and retry.",
+        retryAfter:
+          Math.ceil(
+            (Math.max(ipCheck.resetAt || 0, codeCheck.resetAt || 0) - Date.now()) /
+              1000,
+          ) || 1,
+      });
+    }
+
     if (admin) {
       id = await g(`user:${username.toLowerCase().replace(/\s/g, "")}`);
       user = await g(`user:${id}`);
@@ -799,6 +872,40 @@ export default {
     }
 
     if (!user) fail("user not found");
+
+    // Reject empty or short passwords before anything changes (audit M-3).
+    if (!isStrongEnoughPassword(password))
+      fail(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+
+    // Per-email limit as well (security audit M-2).
+    if (typeof user.email === "string" && user.email) {
+      const emailCheck = emailRateLimiter.check(
+        `reset:email:${user.email.toLowerCase()}`,
+      );
+      if (!emailCheck.allowed)
+        return res.code(429).send({
+          error: "Too many tries. Wait and retry.",
+          retryAfter: Math.ceil((emailCheck.resetAt! - Date.now()) / 1000),
+        });
+    }
+
+    // With 2FA on, the emailed reset link alone is not enough: the current
+    // 2FA code is needed too, otherwise a reset would also wipe the PIN
+    // (security audit M-3). Admins resetting an account are exempt.
+    if (user.twofa && !admin) {
+      const token = String(req.body?.token || "");
+      const check = twoFactorRateLimiter.check(`reset:${user.id}`);
+      if (!check.allowed)
+        return res.code(429).send({
+          error: "Too many 2FA attempts",
+          retryAfter: Math.ceil((check.resetAt! - Date.now()) / 1000),
+        });
+      if (!token || !authenticator.check(token, user.otpsecret))
+        return res
+          .code(403)
+          .send({ message: "2FA code is required", code: "2FA_REQUIRED" });
+      twoFactorRateLimiter.reset(`reset:${user.id}`);
+    }
 
     // The reset code is a secret, so it is not written to the log.
     warn("password reset", user.username, getClientIp(req) ?? "unknown");
@@ -855,7 +962,19 @@ export default {
     const { id } = user;
 
     try {
-      if (await g(`email:${email.toLowerCase()}`)) fail("Email already in use");
+      if (typeof email !== "string" || !email.trim()) fail("email not provided");
+      // Per-account limit on verification emails (security audit M-2).
+      const check = accountActionRateLimiter.check(`request:${id}`);
+      if (!check.allowed)
+        return res.code(429).send({
+          error: "Too many tries. Wait and retry.",
+          retryAfter: Math.ceil((check.resetAt! - Date.now()) / 1000),
+        });
+
+      // Do not reveal whether an email belongs to another account (audit M-2).
+      // Answer as usual but send nothing and change nothing.
+      const owner = await g(`email:${email.toLowerCase()}`);
+      if (owner && owner !== id) return res.send({ ok: true });
 
       const { username } = user;
 
@@ -888,6 +1007,21 @@ export default {
       params: { code },
     } = req;
     try {
+      // Per-IP and per-code limits (security audit M-2).
+      const ip = getClientIp(req) || req.ip || "unknown";
+      const ipCheck = emailRateLimiter.check(`verify:ip:${ip}`);
+      const codeCheck = emailRateLimiter.check(`verify:code:${String(code || "")}`);
+      if (!ipCheck.allowed || !codeCheck.allowed) {
+        return res.code(429).send({
+          error: "Too many tries. Wait and retry.",
+          retryAfter:
+            Math.ceil(
+              (Math.max(ipCheck.resetAt || 0, codeCheck.resetAt || 0) -
+                Date.now()) /
+                1000,
+            ) || 1,
+        });
+      }
       const user = await completeVerification(code);
 
       res.send(pick(user, whitelist));
@@ -901,7 +1035,25 @@ export default {
       body: { email },
     } = req;
     try {
-      const uid = await g(`email:${email.toLowerCase()}`);
+      // Per-IP and per-email limits stop reset email flooding (audit M-2).
+      const ip = getClientIp(req) || req.ip || "unknown";
+      const normalizedEmail =
+        typeof email === "string" ? email.toLowerCase().trim() : "";
+      const ipCheck = emailRateLimiter.check(`forgot:ip:${ip}`);
+      const emailCheck = emailRateLimiter.check(`forgot:email:${normalizedEmail}`);
+      if (!ipCheck.allowed || !emailCheck.allowed) {
+        return res.code(429).send({
+          error: "Too many tries. Wait and retry.",
+          retryAfter:
+            Math.ceil(
+              (Math.max(ipCheck.resetAt || 0, emailCheck.resetAt || 0) -
+                Date.now()) /
+                1000,
+            ) || 1,
+        });
+      }
+      if (!normalizedEmail) return res.send({});
+      const uid = await g(`email:${normalizedEmail}`);
       const user = await g(`user:${uid}`);
 
       if (user) {
@@ -1048,11 +1200,15 @@ export default {
 
       const { user } = req;
       const uid = user.id;
+      // The stored key comes from the secret when one is sent, so work that
+      // out before the ownership check (security audit M-4).
+      if (secret) pubkey = getPublicKey(secret);
+      if (typeof pubkey !== "string" || !pubkey) fail("pubkey required");
+
       // Apps are stored under app:<pubkey> (security review M8).
       let app = await g(`app:${pubkey}`);
 
       if (app && uid !== app.uid) fail("Unauthorized");
-      if (secret) pubkey = getPublicKey(secret);
       notify = String(notify) === "true";
 
       app = {
