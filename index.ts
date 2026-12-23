@@ -33,8 +33,6 @@ import locations from "./routes/locations";
 // import nostr from "./routes/nostr"; // Nostr disabled for MVP
 // import payments from "./routes/payments"; // Payment operations moved to browser SDK
 import rates from "./routes/rates";
-import shopify from "./routes/shopify";
-import square from "./routes/square";
 import users, { terms } from "./routes/users";
 import wallet from "./routes/wallet";
 import health from "./routes/health";
@@ -99,7 +97,7 @@ app.get("/locations", locations.list);
 app.get("/invoice/:id", invoices.get);
 app.get("/invoices", auth, invoices.list);
 app.post("/invoice", optional, invoices.create);
-app.post("/invoice/:id", invoices.update);
+// POST /invoice/:id (unauthenticated tip change on any invoice) was removed (security audit H-3).
 
 app.get("/assetlinks.json", (_, res) => res.type("application/json").send("[]"));
 // Nostr routes disabled for MVP
@@ -187,9 +185,8 @@ app.get("/assetlinks.json", (_, res) => res.type("application/json").send("[]"))
 // app.get("/decode/:bolt11", payments.decode);
 // app.post("/fetchinvoice", payments.fetchinvoice);
 
-app.get("/square/connect", auth, square.connect);
-app.get("/square/auth", auth, square.auth);
-app.post("/square/payment", square.payment);
+// Square routes (/square/connect, /square/auth, /square/payment) were removed:
+// unused leftover merchant endpoints, and the webhook had no signature check (security audit H-3).
 
 // /encode and /decode fetch user-supplied URLs server side, so they are
 // limited to signed-in users, rate limited per user, and go through the
@@ -598,13 +595,86 @@ app.post(
 app.post("/otpsecret", auth, users.otpsecret);
 app.get("/contacts/:limit?", auth, users.contacts);
 
-app.get("/:id/items", items.list);
-app.get("/items/:id", items.get);
-app.post("/items", auth, items.create);
-app.post("/items/delete", auth, items.del);
-app.post("/items/sort", auth, items.sort);
+app.get(
+  "/:id/items",
+  {
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 120,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.list,
+);
+app.get(
+  "/items/:id",
+  {
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 120,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.get,
+);
+app.post(
+  "/items",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.create,
+);
+app.post(
+  "/items/delete",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.del,
+);
+app.post(
+  "/items/sort",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.sort,
+);
 
-app.post("/shopify/:id", shopify);
+// POST /shopify/:id was removed: unauthenticated leftover merchant endpoint (security audit H-3).
 
 app.post("/hidepay", admin, users.hidepay);
 app.post("/unlimit", admin, users.unlimit);
