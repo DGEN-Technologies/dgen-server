@@ -2,7 +2,7 @@ import { getConfig } from "./config-loader";
 import countries from "./countries";
 import { db, s } from "./db";
 import { l, warn } from "./logging";
-import { fail, getUser } from "./utils";
+import { failValidation, getUser } from "./utils";
 import { InputValidator } from "./middleware/security";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { got } from "got";
@@ -19,23 +19,23 @@ export default async (user, ip) => {
   l("registering", username);
 
   const reserved = ["ecash"];
-  if (!username) fail("Username required");
+  if (!username) failValidation("Username required");
 
   const usernameValidation = InputValidator.username(username);
   if (!usernameValidation.valid) {
-    fail(usernameValidation.error || "Invalid username");
+    failValidation(usernameValidation.error || "Invalid username");
   }
   username = usernameValidation.sanitized;
 
   if (!valid.test(username))
-    fail("Usernames can only have letters and numbers");
-  if (reserved.includes(username)) fail("Invalid username");
+    failValidation("Usernames can only have letters and numbers");
+  if (reserved.includes(username)) failValidation("Invalid username");
 
   const id = v4();
   user.id = id;
 
   const exists = await db.exists(`user:${username}`);
-  if (exists) fail(`Username ${username} taken`);
+  if (exists) failValidation(`Username ${username} taken`);
 
   if (password) {
     user.password = await Bun.password.hash(password, {

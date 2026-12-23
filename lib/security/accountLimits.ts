@@ -6,7 +6,7 @@ import { EnhancedRateLimiter } from "../middleware/security";
  */
 
 /** Shortest password accepted on register, password change and reset. */
-export const MIN_PASSWORD_LENGTH = 10;
+export const MIN_PASSWORD_LENGTH = 6;
 
 export const isStrongEnoughPassword = (password: unknown): boolean =>
   typeof password === "string" && password.length >= MIN_PASSWORD_LENGTH;

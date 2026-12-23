@@ -1,5 +1,5 @@
 export default {
-  archive: process.env.ARCHIVE_REDIS_URL || (process.env.REDIS_PASSWORD ? `redis://:${process.env.REDIS_PASSWORD}@localhost:6380` : "redis://localhost:6380"),
+  archive: process.env.ARCHIVE_REDIS_URL?.trim() || (process.env.REDIS_PASSWORD ? `redis://:${process.env.REDIS_PASSWORD}@localhost:6380` : "redis://localhost:6380"),
   db: process.env.DATABASE_URL || process.env.REDIS_URL || (process.env.REDIS_PASSWORD ? `redis://:${process.env.REDIS_PASSWORD}@localhost:6379` : "redis://localhost:6379"),
   arc2: process.env.ARCHIVE2_REDIS_URL || (process.env.REDIS_PASSWORD ? `redis://:${process.env.REDIS_PASSWORD}@localhost:6379` : "redis://localhost:6379"),
   // nostr: process.env.NOSTR_WS_URL, // Nostr disabled for MVP

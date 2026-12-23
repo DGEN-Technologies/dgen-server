@@ -182,7 +182,8 @@ function validateDatabaseUrls(errors: string[]): void {
     process.env.DATABASE_URL,
     process.env.REDIS_URL,
     process.env.ARCHIVE_REDIS_URL
-  ].filter(Boolean);
+    // A blank archive URL means "no archive" and is ignored.
+  ].filter((u) => typeof u === "string" && u.trim() !== "");
 
   for (const url of urls) {
     try {
