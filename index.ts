@@ -595,11 +595,84 @@ app.post(
 app.post("/otpsecret", auth, users.otpsecret);
 app.get("/contacts/:limit?", auth, users.contacts);
 
-app.get("/:id/items", perUserLimit("items", 120), items.list);
-app.get("/items/:id", perUserLimit("items", 120), items.get);
-app.post("/items", { ...auth, ...perUserLimit("items", 60) }, items.create);
-app.post("/items/delete", { ...auth, ...perUserLimit("items", 60) }, items.del);
-app.post("/items/sort", { ...auth, ...perUserLimit("items", 60) }, items.sort);
+app.get(
+  "/:id/items",
+  {
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 120,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.list,
+);
+app.get(
+  "/items/:id",
+  {
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 120,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.get,
+);
+app.post(
+  "/items",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.create,
+);
+app.post(
+  "/items/delete",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.del,
+);
+app.post(
+  "/items/sort",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.sort,
+);
 
 // POST /shopify/:id was removed: unauthenticated leftover merchant endpoint (security audit H-3).
 
