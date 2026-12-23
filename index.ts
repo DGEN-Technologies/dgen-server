@@ -595,11 +595,11 @@ app.post(
 app.post("/otpsecret", auth, users.otpsecret);
 app.get("/contacts/:limit?", auth, users.contacts);
 
-app.get("/:id/items", items.list);
-app.get("/items/:id", items.get);
-app.post("/items", auth, items.create);
-app.post("/items/delete", auth, items.del);
-app.post("/items/sort", auth, items.sort);
+app.get("/:id/items", perUserLimit("items", 120), items.list);
+app.get("/items/:id", perUserLimit("items", 120), items.get);
+app.post("/items", { ...auth, ...perUserLimit("items", 60) }, items.create);
+app.post("/items/delete", { ...auth, ...perUserLimit("items", 60) }, items.del);
+app.post("/items/sort", { ...auth, ...perUserLimit("items", 60) }, items.sort);
 
 // POST /shopify/:id was removed: unauthenticated leftover merchant endpoint (security audit H-3).
 
