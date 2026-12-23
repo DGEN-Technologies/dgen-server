@@ -121,7 +121,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopServer(dev);
-  await redis?.quit();
+  if (redisUp) await redis?.quit().catch(() => {});
 });
 
 maybe("POST /register validation", () => {
