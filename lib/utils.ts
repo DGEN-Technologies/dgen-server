@@ -8,6 +8,22 @@ export const fail = (msg) => {
   throw new Error(msg);
 };
 
+/**
+ * Like fail(), but marks the error as a client mistake (HTTP 400 by default)
+ * so the route or the shared error handler answers 400 instead of 500.
+ */
+export const failValidation = (msg: string, statusCode = 400) => {
+  const error: any = new Error(msg);
+  error.statusCode = statusCode;
+  throw error;
+};
+
+/** Status to answer with for a caught error: its own 4xx status, else 500. */
+export const clientErrorStatus = (e: any): number =>
+  Number.isInteger(e?.statusCode) && e.statusCode >= 400 && e.statusCode < 500
+    ? e.statusCode
+    : 500;
+
 export const nada = () => {};
 
 export const sleep = (n) => new Promise((r) => setTimeout(r, n));

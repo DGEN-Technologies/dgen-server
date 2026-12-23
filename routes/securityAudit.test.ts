@@ -230,15 +230,15 @@ maybe("M-1 login throttling", () => {
 maybe("M-3 password rules and profile fields", () => {
   it("rejects short or missing passwords on register", async () => {
     const a = await call("POST", "/register", { user: { username: "s" + uniq(), password: "short" } });
-    expect(a.status).toBe(500);
+    expect(a.status).toBe(400);
     const b = await call("POST", "/register", { user: { username: "s" + uniq() } });
-    expect(b.status).toBe(500);
+    expect(b.status).toBe(400);
   });
 
   it("rejects a short new password on /user and ignores dropped custodial fields", async () => {
     const u = await register();
     const short = await call("POST", "/user", { username: u.username, password: "short", confirm: "short", currentPassword: PASSWORD }, u.token);
-    expect(short.status).toBe(500);
+    expect(short.status).toBe(400);
 
     const r = await call("POST", "/user", {
       username: u.username,
@@ -270,7 +270,7 @@ maybe("M-3 password rules and profile fields", () => {
       const code = "c" + uniq();
       await redis.set(`reset:${code}`, JSON.stringify(u.id), { EX: 300 });
       const r = await call("POST", "/reset", { code, password });
-      expect(r.status).toBe(500);
+      expect(r.status).toBe(400);
     }
     expect(JSON.parse(await redis.get(`user:${u.id}`)).password).toBe(before);
   });

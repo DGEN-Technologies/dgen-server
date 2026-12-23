@@ -11,7 +11,15 @@ import { getNostrUser, getProfile } from "../lib/nostr";
 import register from "../lib/register";
 import { emit } from "../lib/sockets";
 import upload from "../lib/upload";
-import { bail, fail, fields, getUser, pick } from "../lib/utils";
+import {
+  bail,
+  clientErrorStatus,
+  fail,
+  failValidation,
+  fields,
+  getUser,
+  pick,
+} from "../lib/utils";
 import { getClientIp } from "../lib/ip";
 import { verifyJwt } from "../lib/security/secrets";
 import whitelist from "../lib/whitelist";
@@ -183,12 +191,14 @@ export default {
           retryAfter: Math.ceil((registerCheck.resetAt! - Date.now()) / 1000),
         });
       }
-      if (!body.user) fail("no user object provided");
+      if (!body?.user) failValidation("no user object provided");
       let { user } = body;
 
-      // A password is required and must be at least 10 characters (audit M-3, L-4).
+      // A password is required and must be at least 6 characters.
       if (!isStrongEnoughPassword(user?.password))
-        fail(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+        failValidation(
+          `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+        );
 
       const fields = [
         "pubkey",
@@ -208,8 +218,12 @@ export default {
 
       res.send({ ...pick(user, whitelist), sk: user.sk, token });
     } catch (e) {
-      err("problem registering", e.message);
-      res.code(500).send(e.message);
+      // Bad input (invalid username, short password, taken username) is a
+      // client error, not a server error.
+      const status = clientErrorStatus(e);
+      if (status === 500) err("problem registering", e.message);
+      else warn("registration rejected", e.message);
+      res.code(status).send(e.message);
     }
   },
 
@@ -288,7 +302,7 @@ export default {
       // const reserved = ["ecash"]; // Ecash disabled
       const valid = /^[\p{L}\p{N}]{2,24}$/u;
       if (!valid.test(username))
-        fail("Usernames can only have letters and numbers");
+        failValidation("Usernames can only have letters and numbers");
       // if (reserved.includes(username)) fail("Invalid username"); // Ecash disabled
 
       let exists;
@@ -399,7 +413,9 @@ export default {
       user.tip = Math.max(0, Math.min(1000, parseInt(user.tip)));
 
       if (password && !isStrongEnoughPassword(password))
-        fail(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+        failValidation(
+          `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+        );
 
       if (password && password === confirm) {
         // Changing an existing password needs the current one, so a stolen
@@ -440,7 +456,7 @@ export default {
     } catch (e) {
       console.log(e)
       warn("failed to update", user.username, e.message);
-      bail(res, e.message);
+      res.code(clientErrorStatus(e)).send(e.message);
     }
   },
 
@@ -875,7 +891,9 @@ export default {
 
     // Reject empty or short passwords before anything changes (audit M-3).
     if (!isStrongEnoughPassword(password))
-      fail(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+      failValidation(
+        `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+      );
 
     // Per-email limit as well (security audit M-2).
     if (typeof user.email === "string" && user.email) {
