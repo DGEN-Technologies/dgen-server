@@ -1,3 +1,4 @@
+import { swapAddressOk } from "./swapAddress";
 /**
  * Swap provider client (server side only).
  *
@@ -116,9 +117,16 @@ export const routeId = (partner: string) =>
   `r${createHmac("sha256", `${apiKey()}:route`).update(partner).digest("hex").slice(0, 12)}`;
 
 async function partnerForRoute(id: string): Promise<string> {
-  if (!/^r[0-9a-f]{12}$/.test(id)) throw new SwapError(400, "Pick a rate first");
-  const hit = (await listPartners()).find((p) => typeof p?.path === "string" && routeId(p.path) === id);
-  if (!hit) throw new SwapError(400, "That rate is no longer available. Get a new quote.");
+  if (!/^r[0-9a-f]{12}$/.test(id))
+    throw new SwapError(400, "Pick a rate first");
+  const hit = (await listPartners()).find(
+    (p) => typeof p?.path === "string" && routeId(p.path) === id,
+  );
+  if (!hit)
+    throw new SwapError(
+      400,
+      "That rate is no longer available. Get a new quote.",
+    );
   return hit.path;
 }
 
@@ -152,7 +160,10 @@ async function call(path: string, init: RequestInit = {}): Promise<any> {
   }
   if (!res.ok) {
     if (res.status === 429)
-      throw new SwapError(503, "Swaps are busy right now. Try again in a minute.");
+      throw new SwapError(
+        503,
+        "Swaps are busy right now. Try again in a minute.",
+      );
     // Pass on the provider's own message only when it is short plain text, so
     // nothing internal leaks to the wallet.
     const msg =
@@ -186,9 +197,12 @@ export async function listCurrencies(): Promise<SwapCurrency[]> {
       deposit: !!c.deposit,
       withdrawal: !!c.withdrawal,
       popular: !!c.popular,
-      contractAddress: typeof c.contractAddress === "string" ? c.contractAddress : null,
+      contractAddress:
+        typeof c.contractAddress === "string" ? c.contractAddress : null,
       routingTypes: Array.isArray(c.routingTypes)
-        ? c.routingTypes.filter((r: unknown) => r === "public" || r === "private")
+        ? c.routingTypes.filter(
+            (r: unknown) => r === "public" || r === "private",
+          )
         : ["public"],
     }))
     .filter((c) => c.code && c.network);
@@ -212,8 +226,11 @@ export async function findCurrency(code: unknown, network: unknown) {
   const n = String(network || "").toLowerCase();
   if (!CODE_RE.test(c) || !CODE_RE.test(n))
     throw new SwapError(400, "Unknown coin or network");
-  const found = (await listCurrencies()).find((x) => x.code === c && x.network === n);
-  if (!found) throw new SwapError(400, `Unsupported coin: ${c.toUpperCase()} (${n})`);
+  const found = (await listCurrencies()).find(
+    (x) => x.code === c && x.network === n,
+  );
+  if (!found)
+    throw new SwapError(400, `Unsupported coin: ${c.toUpperCase()} (${n})`);
   return found;
 }
 
@@ -222,7 +239,13 @@ export async function findCurrency(code: unknown, network: unknown) {
  * that does not compile is treated as "no pattern", but the address must still
  * look like an address (no spaces, sane length).
  */
-export function addressLooksValid(address: string, pattern: string): boolean {
+export function addressLooksValid(
+  address: string,
+  pattern: string,
+  coin?: { code?: string; network?: string },
+): boolean {
+  if (coin)
+    return swapAddressOk(address, { ...coin, validationRegexp: pattern });
   if (!address || address.length > 600 || /\s/.test(address)) return false;
   if (!pattern) return true;
   try {
@@ -239,11 +262,15 @@ const parseAmount = (v: unknown) => {
   return n;
 };
 
-export async function getQuotes(q: Record<string, unknown>): Promise<SwapQuote[]> {
+export async function getQuotes(
+  q: Record<string, unknown>,
+): Promise<SwapQuote[]> {
   const from = await findCurrency(q.fromCurrency, q.fromNetwork);
   const to = await findCurrency(q.toCurrency, q.toNetwork);
-  if (!from.deposit) throw new SwapError(400, `${from.code.toUpperCase()} cannot be sent in`);
-  if (!to.withdrawal) throw new SwapError(400, `${to.code.toUpperCase()} cannot be received`);
+  if (!from.deposit)
+    throw new SwapError(400, `${from.code.toUpperCase()} cannot be sent in`);
+  if (!to.withdrawal)
+    throw new SwapError(400, `${to.code.toUpperCase()} cannot be received`);
   if (from.code === to.code && from.network === to.network)
     throw new SwapError(400, "Pick two different coins");
   const amount = parseAmount(q.amount);
@@ -322,24 +349,41 @@ export interface EndUser {
   acceptLanguage?: unknown;
 }
 
-export async function createExchange(input: CreateExchangeInput, user: EndUser) {
+export async function createExchange(
+  input: CreateExchangeInput,
+  user: EndUser,
+) {
   const from = await findCurrency(input.fromCurrency, input.fromNetwork);
   const to = await findCurrency(input.toCurrency, input.toNetwork);
   const amount = parseAmount(input.amount);
   const partner = await partnerForRoute(String(input.partner || ""));
   const address = String(input.address || "").trim();
-  if (!addressLooksValid(address, to.validationRegexp))
-    throw new SwapError(400, `That is not a valid ${to.code.toUpperCase()} (${to.networkName}) address`);
-  const extraId = String(input.extraId ?? "").trim().slice(0, 100);
-  if (extraId && !to.hasExtraId) throw new SwapError(400, "This coin does not use a memo");
-  const refundExtraId = String(input.refundExtraId ?? "").trim().slice(0, 100);
+  if (!addressLooksValid(address, to.validationRegexp, to))
+    throw new SwapError(
+      400,
+      `That is not a valid ${to.code.toUpperCase()} (${to.networkName}) address`,
+    );
+  const extraId = String(input.extraId ?? "")
+    .trim()
+    .slice(0, 100);
+  if (extraId && !to.hasExtraId)
+    throw new SwapError(400, "This coin does not use a memo");
+  const refundExtraId = String(input.refundExtraId ?? "")
+    .trim()
+    .slice(0, 100);
   if (refundExtraId && !from.hasExtraId)
     throw new SwapError(400, "This coin does not use a memo");
   const routingType = input.routingType === "private" ? "private" : "public";
-  if (routingType === "private" && !(from.routingTypes.includes("private") && to.routingTypes.includes("private")))
+  if (
+    routingType === "private" &&
+    !(
+      from.routingTypes.includes("private") &&
+      to.routingTypes.includes("private")
+    )
+  )
     throw new SwapError(400, "Private routing is not available for this pair");
   const refund = String(input.refund ?? "").trim();
-  if (refund && !addressLooksValid(refund, from.validationRegexp))
+  if (refund && !addressLooksValid(refund, from.validationRegexp, from))
     throw new SwapError(400, "Refund address is not valid");
   const fixed = input.fixed === true;
   const rateId = fixed ? String(input.rateId || "").slice(0, 200) : "";
@@ -358,24 +402,32 @@ export async function createExchange(input: CreateExchangeInput, user: EndUser) 
     userIp: /^[0-9a-fA-F:.]{3,45}$/.test(user.ip) ? user.ip : "127.0.0.1",
     userAgent: String(user.userAgent ?? "").slice(0, 400) || "Mozilla/5.0",
     userTimezone: /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(tz) ? tz : "UTC",
-    userAcceptLanguage: String(user.acceptLanguage ?? "").replace(/[^A-Za-z0-9,;=.\- ]/g, "").slice(0, 200) || "en",
+    userAcceptLanguage:
+      String(user.acceptLanguage ?? "")
+        .replace(/[^A-Za-z0-9,;=.\- ]/g, "")
+        .slice(0, 200) || "en",
   };
   if (extraId) body.extraId = extraId;
   if (rateId) body.rateId = rateId;
   if (refund) body.refund = refund;
   if (refundExtraId) body.refundExtraId = refundExtraId;
-  const raw = await call("exchange", { method: "POST", body: JSON.stringify(body) });
+  const raw = await call("exchange", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
   return trimExchange(raw);
 }
 
 export async function getExchange(id: string) {
-  if (!/^[A-Za-z0-9_-]{4,80}$/.test(id)) throw new SwapError(400, "Bad swap id");
+  if (!/^[A-Za-z0-9_-]{4,80}$/.test(id))
+    throw new SwapError(400, "Bad swap id");
   return trimExchange(await call(`exchange/${encodeURIComponent(id)}`));
 }
 
 /** Only what the wallet needs. Provider and partner branding stay here. */
 export function trimExchange(raw: any) {
-  if (!raw || typeof raw.id !== "string") throw new SwapError(502, "Bad swap answer");
+  if (!raw || typeof raw.id !== "string")
+    throw new SwapError(502, "Bad swap answer");
   const side = (s: any) => ({
     code: str(s?.code, 32),
     network: str(s?.network, 32),
@@ -399,10 +451,17 @@ export function trimExchange(raw: any) {
     to: side(raw.to),
     createdAt: str(raw.timestamps?.createdAt, 40),
     expiresAt: str(raw.timestamps?.expiresAt, 40),
-    warnings: { from: str(raw.warnings?.from, 300), to: str(raw.warnings?.to, 300) },
+    warnings: {
+      from: str(raw.warnings?.from, 300),
+      to: str(raw.warnings?.to, 300),
+    },
     explorer: {
-      fromTx: /^https:\/\//.test(raw.blockExplorerTransactionUrl?.from) ? raw.blockExplorerTransactionUrl.from : "",
-      toTx: /^https:\/\//.test(raw.blockExplorerTransactionUrl?.to) ? raw.blockExplorerTransactionUrl.to : "",
+      fromTx: /^https:\/\//.test(raw.blockExplorerTransactionUrl?.from)
+        ? raw.blockExplorerTransactionUrl.from
+        : "",
+      toTx: /^https:\/\//.test(raw.blockExplorerTransactionUrl?.to)
+        ? raw.blockExplorerTransactionUrl.to
+        : "",
     },
   };
 }
