@@ -112,7 +112,7 @@ const trackInFlight = (cacheKey: string, promise: Promise<any>): void => {
   pruneInFlight();
   if (inFlightRequests.size >= MAX_INFLIGHT_ENTRIES) {
     console.warn(
-      `[Esplora] Skipping in-flight tracking for ${sanitizeLogValue(cacheKey)}; map at ${inFlightRequests.size}`
+      "[Esplora] Skipping in-flight tracking", { cacheKey: sanitizeLogValue(cacheKey), mapSize: inFlightRequests.size }
     );
     return;
   }
@@ -298,7 +298,7 @@ export class EsploraService {
       const marker = await safeDb.get(`${sanitizeLogValue(cacheKey)}:tip`);
       return marker ?? null;
     } catch (error) {
-      console.warn(`[Esplora] Tip gate marker read error for ${sanitizeLogValue(cacheKey)}:`, error);
+      console.warn("[Esplora] Tip gate marker read error", { cacheKey: sanitizeLogValue(cacheKey), error });
       return null;
     }
   }
@@ -307,7 +307,7 @@ export class EsploraService {
     try {
       await safeDb.setEx(`${sanitizeLogValue(cacheKey)}:tip`, ttlSeconds, tipHash);
     } catch (error) {
-      console.warn(`[Esplora] Tip gate marker write error for ${sanitizeLogValue(cacheKey)}:`, error);
+      console.warn("[Esplora] Tip gate marker write error", { cacheKey: sanitizeLogValue(cacheKey), error });
     }
   }
 
@@ -315,7 +315,7 @@ export class EsploraService {
     try {
       await safeDb.del(`${sanitizeLogValue(cacheKey)}:tip`);
     } catch (error) {
-      console.warn(`[Esplora] Tip gate marker delete error for ${sanitizeLogValue(cacheKey)}:`, error);
+      console.warn("[Esplora] Tip gate marker delete error", { cacheKey: sanitizeLogValue(cacheKey), error });
     }
   }
 
@@ -574,7 +574,7 @@ export class EsploraService {
     if (Date.now() < backoffState.backoffUntil) {
       const staleData = await this.getFromStaleCache<T>(cacheKey);
       if (staleData !== null) {
-        console.log(`[Esplora] In backoff, returning stale data for ${sanitizeLogValue(cacheKey)}`);
+        console.log("[Esplora] In backoff, returning stale data", { cacheKey: sanitizeLogValue(cacheKey) });
         this.bumpStat(statKey, "staleHits");
         return staleData;
       }
@@ -589,7 +589,7 @@ export class EsploraService {
       if (Date.now() - existingRequest.startedAt > MAX_INFLIGHT_AGE_MS) {
         inFlightRequests.delete(cacheKey);
       } else {
-        console.log(`[Esplora] Deduplicating request for ${sanitizeLogValue(cacheKey)}`);
+        console.log("[Esplora] Deduplicating request", { cacheKey: sanitizeLogValue(cacheKey) });
         this.bumpStat(statKey, "deduped");
         return existingRequest.promise;
       }
@@ -638,7 +638,7 @@ export class EsploraService {
     if (Date.now() < backoffState.backoffUntil) {
       const staleData = await this.getFromStaleCache<string>(cacheKey);
       if (staleData !== null) {
-        console.log(`[Esplora] In backoff, returning stale data for ${sanitizeLogValue(cacheKey)}`);
+        console.log("[Esplora] In backoff, returning stale data", { cacheKey: sanitizeLogValue(cacheKey) });
         this.bumpStat(statKey, "staleHits");
         return staleData;
       }
@@ -653,7 +653,7 @@ export class EsploraService {
       if (Date.now() - existingRequest.startedAt > MAX_INFLIGHT_AGE_MS) {
         inFlightRequests.delete(cacheKey);
       } else {
-        console.log(`[Esplora] Deduplicating request for ${sanitizeLogValue(cacheKey)}`);
+        console.log("[Esplora] Deduplicating request", { cacheKey: sanitizeLogValue(cacheKey) });
         this.bumpStat(statKey, "deduped");
         return existingRequest.promise;
       }
@@ -700,7 +700,7 @@ export class EsploraService {
     if (Date.now() < backoffState.backoffUntil) {
       const staleData = await this.getFromStaleCache<number[]>(cacheKey);
       if (staleData !== null) {
-        console.log(`[Esplora] In backoff, returning stale data for ${sanitizeLogValue(cacheKey)}`);
+        console.log("[Esplora] In backoff, returning stale data", { cacheKey: sanitizeLogValue(cacheKey) });
         this.bumpStat(statKey, "staleHits");
         return Uint8Array.from(staleData);
       }
@@ -715,7 +715,7 @@ export class EsploraService {
       if (Date.now() - existingRequest.startedAt > MAX_INFLIGHT_AGE_MS) {
         inFlightRequests.delete(cacheKey);
       } else {
-        console.log(`[Esplora] Deduplicating request for ${sanitizeLogValue(cacheKey)}`);
+        console.log("[Esplora] Deduplicating request", { cacheKey: sanitizeLogValue(cacheKey) });
         this.bumpStat(statKey, "deduped");
         return existingRequest.promise;
       }
@@ -989,7 +989,7 @@ export class EsploraService {
         return parsed as T;
       }
     } catch (error) {
-      console.warn(`[Esplora] Cache read error for ${sanitizeLogValue(key)}:`, error);
+      console.warn("[Esplora] Cache read error", { key: sanitizeLogValue(key), error });
     }
     return null;
   }
@@ -1010,7 +1010,7 @@ export class EsploraService {
         return parsed as T;
       }
     } catch (error) {
-      console.warn(`[Esplora] Stale cache read error for ${sanitizeLogValue(key)}:`, error);
+      console.warn("[Esplora] Stale cache read error", { key: sanitizeLogValue(key), error });
     }
     return null;
   }
@@ -1028,7 +1028,7 @@ export class EsploraService {
         payload
       );
     } catch (error) {
-      console.warn(`[Esplora] Cache write error for ${sanitizeLogValue(key)}:`, error);
+      console.warn("[Esplora] Cache write error", { key: sanitizeLogValue(key), error });
     }
   }
 
@@ -1036,7 +1036,7 @@ export class EsploraService {
     try {
       await safeDb.del(key, `${key}:stale`);
     } catch (error) {
-      console.warn(`[Esplora] Cache delete error for ${sanitizeLogValue(key)}:`, error);
+      console.warn("[Esplora] Cache delete error", { key: sanitizeLogValue(key), error });
     }
   }
 

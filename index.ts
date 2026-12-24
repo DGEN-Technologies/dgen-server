@@ -518,8 +518,8 @@ app.get("/public/:filename", async (req, res) => {
   }
 });
 
-app.delete("/admin/users/:username", admin, users.del);
-app.post("/logout", auth, users.logout);
+app.delete("/admin/users/:username", { ...admin, ...perUserLimit("admin-delete", 10) }, users.del);
+app.post("/logout", { ...auth, ...perUserLimit("logout", 20) }, users.logout);
 app.post("/acl", users.acl);
 app.post("/superuser", users.superuser);
 app.get("/verify/:code", users.verify);
