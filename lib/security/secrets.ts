@@ -6,10 +6,11 @@ import { getConfig } from "../config-loader";
  *
  * To rotate JWT_SECRET: copy the current value into JWT_SECRET_PREVIOUS, set
  * a new JWT_SECRET, redeploy. New logins use the new secret; tokens signed
- * with the old one keep working until they expire (30 days at most), then
+ * with the old one keep working until they expire (7 days at most), then
  * JWT_SECRET_PREVIOUS can be deleted. See doc/secret-rotation.md.
  */
 export const MIN_SECRET_LENGTH = 32;
+const VERIFY_OPTIONS = { algorithms: ["HS256" as const] };
 
 const usable = (v: string | undefined) => {
   const s = (v || "").trim();
@@ -27,11 +28,11 @@ export const previousJwtSecret = (
 /** Verify with the current secret, then the previous one if set. */
 export function verifyJwt(token: string): any {
   try {
-    return jsonwebtoken.verify(token, currentJwtSecret());
+    return jsonwebtoken.verify(token, currentJwtSecret(), VERIFY_OPTIONS);
   } catch (e) {
     const prev = previousJwtSecret();
     if (!prev) throw e;
-    return jsonwebtoken.verify(token, prev);
+    return jsonwebtoken.verify(token, prev, VERIFY_OPTIONS);
   }
 }
 
@@ -44,10 +45,10 @@ export const jwtSecretProvider = (
   const prev = previousJwtSecret();
   if (prev) {
     try {
-      jsonwebtoken.verify(rawJwt, currentJwtSecret());
+      jsonwebtoken.verify(rawJwt, currentJwtSecret(), VERIFY_OPTIONS);
     } catch {
       try {
-        jsonwebtoken.verify(rawJwt, prev);
+        jsonwebtoken.verify(rawJwt, prev, VERIFY_OPTIONS);
         return done(null, prev);
       } catch {}
     }

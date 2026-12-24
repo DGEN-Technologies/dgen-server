@@ -25,3 +25,4 @@ littlefs.img
 printer
 failedlogins.txt
 *.log
+*.js.map
