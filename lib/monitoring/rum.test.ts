@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { createHmac } from "node:crypto";
 import {
   METRIC_THRESHOLDS_MS,
   RumLagTracker,
@@ -224,6 +225,9 @@ describe("RumLagTracker rolling window, thresholds, cooldown, cap, and webhook",
     expect(calls[0].headers["X-DGEN-Signature"]).toBe(
       signWebhookBody(calls[0].body, secret),
     );
+    expect(calls[0].headers["X-Hub-Signature-256"]).toBe(
+      signWebhookBody(calls[0].body, secret),
+    );
 
     // Within 6-hour cooldown: no second alert for same bucket
     now += 2 * 60 * 60 * 1000;
@@ -323,5 +327,72 @@ describe("RumLagTracker rolling window, thresholds, cooldown, cap, and webhook",
     await Promise.resolve();
     expect(fired).toBe(5);
     expect(sent).toBe(5);
+  });
+
+  it("sends both X-Hub-Signature-256 and X-DGEN-Signature with the exact HMAC-SHA256 of the raw body when the secret is set", async () => {
+    const now = 1_700_000_000_000;
+    const calls: { headers: Record<string, string>; body: string }[] = [];
+    const secret = "hub-signature-test-secret";
+    const tracker = new RumLagTracker({
+      now: () => now,
+      fetchFn: (async (_url: string, init?: RequestInit) => {
+        calls.push({
+          headers: (init?.headers || {}) as Record<string, string>,
+          body: String(init?.body || ""),
+        });
+        return new Response("ok");
+      }) as any,
+      getEnv: () => ({
+        webhookUrl: "https://alerts.example.com/perf",
+        webhookSecret: secret,
+      }),
+    });
+
+    for (let i = 0; i < 20; i++) {
+      tracker.record({
+        route: "/receive",
+        metric: "LCP",
+        durationMs: 4200,
+        device: "desktop",
+      });
+    }
+    await Promise.resolve();
+    expect(calls.length).toBe(1);
+
+    const expected =
+      "sha256=" +
+      createHmac("sha256", secret).update(calls[0].body).digest("hex");
+    expect(calls[0].headers["X-Hub-Signature-256"]).toBe(expected);
+    expect(calls[0].headers["X-DGEN-Signature"]).toBe(expected);
+    expect(/^sha256=[0-9a-f]{64}$/.test(expected)).toBe(true);
+  });
+
+  it("sends no signature headers when PERF_ALERT_WEBHOOK_SECRET is unset", async () => {
+    const now = 1_700_000_000_000;
+    const calls: { headers: Record<string, string>; body: string }[] = [];
+    const tracker = new RumLagTracker({
+      now: () => now,
+      fetchFn: (async (_url: string, init?: RequestInit) => {
+        calls.push({
+          headers: (init?.headers || {}) as Record<string, string>,
+          body: String(init?.body || ""),
+        });
+        return new Response("ok");
+      }) as any,
+      getEnv: () => ({ webhookUrl: "https://alerts.example.com/perf" }),
+    });
+
+    for (let i = 0; i < 20; i++) {
+      tracker.record({
+        route: "/history",
+        metric: "INP",
+        durationMs: 900,
+        device: "mobile",
+      });
+    }
+    await Promise.resolve();
+    expect(calls.length).toBe(1);
+    expect(calls[0].headers["X-Hub-Signature-256"]).toBeUndefined();
+    expect(calls[0].headers["X-DGEN-Signature"]).toBeUndefined();
   });
 });
