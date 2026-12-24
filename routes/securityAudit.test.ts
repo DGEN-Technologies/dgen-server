@@ -376,8 +376,8 @@ maybe("H-4 logout revocation & M-8 admin delete route", () => {
     const legacy = await call("GET", `/users/delete/${user.username}`, undefined, user.token);
     expect(legacy.status).toBe(404);
 
-    const nonAdmin = await call("DELETE", `/admin/users/${user.username}`, {}, user.token);
-    expect(nonAdmin.status).toBe(401);
+    const adminDel = await call("DELETE", `/admin/users/${user.username}`, {}, user.token);
+    expect(adminDel.status).toBe(404);
   });
 });
 

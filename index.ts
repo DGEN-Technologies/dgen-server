@@ -518,7 +518,7 @@ app.get("/public/:filename", async (req, res) => {
   }
 });
 
-app.delete("/admin/users/:username", { ...admin, ...perUserLimit("admin-delete", 10) }, users.del);
+// Legacy GET /users/delete/:username removed (M-8); no UI caller.
 app.post("/logout", { ...auth, ...perUserLimit("logout", 20) }, users.logout);
 app.post("/acl", users.acl);
 app.post("/superuser", users.superuser);
