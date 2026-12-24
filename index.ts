@@ -514,3 +514,251 @@ app.get("/public/:filename", async (req, res) => {
     
     const allowOrigin = resolvePublicCorsOrigin(req.headers.origin);
     
+    // Read file and send with proper headers using Fastify methods
+    const buffer = await file.arrayBuffer();
+    const reply = res
+      .header('Content-Type', contentType)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Cache-Control', 'public, max-age=3600')
+      .header('Content-Length', buffer.byteLength)
+      .header('Access-Control-Allow-Methods', 'GET')
+      .header('Access-Control-Allow-Headers', 'Content-Type')
+      .header('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (allowOrigin) {
+      reply.header('Access-Control-Allow-Origin', allowOrigin);
+    }
+    reply.send(Buffer.from(buffer));
+  } catch (error) {
+    console.error("Error serving file:", error);
+    res.code(500).send("Error serving file");
+  }
+});
+
+// Legacy GET /users/delete/:username removed (M-8); no UI caller.
+app.post("/logout", { ...auth, ...perUserLimit("logout", 20) }, users.logout);
+app.post("/acl", users.acl);
+app.post("/superuser", users.superuser);
+app.get("/verify/:code", users.verify);
+app.post("/request", auth, users.request);
+app.post("/forgot", users.forgot);
+app.post(
+  "/login",
+  {
+    config: {
+      rateLimit: {
+        max: 5,
+        timeWindow: "5 seconds",
+        keyGenerator: (req) => req.ip,
+      },
+    },
+  },
+  users.login,
+);
+app.post("/printer", { ...auth, ...perUserLimit("printer", 5) }, users.printer);
+app.get("/challenge", users.challenge);
+// app.post("/nostrAuth", users.nostrAuth); // Nostr auth disabled
+app.get("/app/:pubkey", auth, users.app);
+app.get("/apps", auth, users.apps);
+app.post("/app", auth, users.updateApp);
+app.post("/apps/delete", auth, users.deleteApp);
+
+app.post("/pins", auth, users.addPin);
+app.post("/pins/delete", auth, users.deletePin);
+
+app.get("/trust", auth, users.trust);
+app.post("/trust", auth, users.addTrust);
+app.post("/trust/delete", auth, users.deleteTrust);
+
+app.get("/subscriptions", auth, users.subscriptions);
+app.post("/subscription", auth, users.subscription);
+app.post("/subscription/delete", auth, users.deleteSubscription);
+app.post("/password", auth, users.password);
+app.post("/pin", auth, users.pin);
+app.post("/pin/set", auth, users.setFirstPin);
+app.post(
+  "/pin/reset",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        max: 5,
+        timeWindow: "1 minute",
+        keyGenerator: (req) => getClientIp(req) || req.ip || "unknown",
+      },
+    },
+  },
+  users.resetPin,
+);
+app.post("/otpsecret", auth, users.otpsecret);
+app.get("/contacts/:limit?", auth, users.contacts);
+
+app.get(
+  "/:id/items",
+  {
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 120,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.list,
+);
+app.get(
+  "/items/:id",
+  {
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 120,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.get,
+);
+app.post(
+  "/items",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.create,
+);
+app.post(
+  "/items/delete",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.del,
+);
+app.post(
+  "/items/sort",
+  {
+    ...auth,
+    config: {
+      rateLimit: {
+        hook: "preHandler" as const,
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) =>
+          `items:${(req.user as any)?.id || getClientIp(req) || req.ip}`,
+      },
+    },
+  },
+  items.sort,
+);
+
+// POST /shopify/:id was removed: unauthenticated leftover merchant endpoint (security audit H-3).
+
+app.post("/hidepay", admin, users.hidepay);
+app.post("/unlimit", admin, users.unlimit);
+// Admin payment operations moved to browser SDK
+// app.post("/admin/reconcile", admin, payments.reconcile);
+// app.post("/admin/refund", admin, payments.adminRefund);
+
+// app.get("/bolt12", fixBolt12); // TODO: Replace with Breez SDK BOLT12 management
+
+// WebSocket manager will be registered in startServer function
+
+// eCash/Cashu routes disabled for MVP
+// app.get("/cash/:id/:version", ecash.get);
+// app.post("/cash", ecash.save);
+// app.post("/claim", auth, ecash.claim);
+// app.post("/mint", auth, ecash.mint);
+// app.post("/melt", auth, ecash.melt);
+// app.post("/ecash/:id", ecash.receive);
+
+// app.get("/replay/:index", (req, res) => {
+//   replay(req.params.index);
+//   res.send({});
+// }); // TODO: Replace with Breez SDK payment history replay
+
+app.post("/echo", (_, res) => {
+  res.send({ received: true });
+});
+
+// Railway automatically sets PORT, always bind to 0.0.0.0 in production
+const host: string = process.env["HOST"] || "0.0.0.0";
+const port: number = parseInt(process.env["PORT"] || "3119");
+
+// Start the server after WebSocket registration
+async function startServer() {
+  try {
+    // Register WebSocket manager before starting server
+    console.log('Registering WebSocket manager...');
+    await websocketManager.register(app);
+    console.log('WebSocket manager registered');
+    
+    // In development, always use HTTP (Vite will handle HTTPS)
+    // In production, use a reverse proxy (Caddy/nginx) for SSL
+    await app.listen({ host, port });
+    console.log(`DGEN Server running on http://${host}:${port}`);
+    console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+    console.log(`WebSocket endpoint: ws://${host}:${port}/ws`);
+    
+    // Verify WebSocket is accessible
+    if (process.env.NODE_ENV === 'production') {
+      console.log('Production mode - WebSocket will be accessible at wss://[domain]/ws');
+    }
+  } catch (err) {
+    console.error("Failed to start server:", err);
+    process.exit(1);
+  }
+}
+
+startServer();
+
+const logerr = (e: Error) => console.log(e);
+process.on("unhandledRejection", logerr);
+process.on("uncaughtException", logerr);
+
+process.on("SIGINT", async () => {
+  console.log("Gracefully shutting down...");
+  try {
+    await backgroundTaskManager.stopTasks();
+    const { getServiceInjector } = await import("./lib/services");
+    await getServiceInjector().disconnect();
+    await websocketManager.shutdown();
+    console.log("Services disconnected successfully");
+  } catch (e) {
+    console.error("Error during shutdown:", e);
+  }
+  process.exit(0);
+});
+
+process.on("SIGTERM", async () => {
+  console.log("Gracefully shutting down...");
+  try {
+    await backgroundTaskManager.stopTasks();
+    const { getServiceInjector } = await import("./lib/services");
+    await getServiceInjector().disconnect();
+    await websocketManager.shutdown();
+    console.log("Services disconnected successfully");
+  } catch (e) {
+    console.error("Error during shutdown:", e);
+  }
+  process.exit(0);
+});
