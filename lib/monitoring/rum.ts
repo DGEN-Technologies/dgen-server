@@ -273,7 +273,9 @@ export class RumLagTracker {
         "Content-Type": "application/json",
       };
       if (secret) {
-        headers["X-DGEN-Signature"] = signWebhookBody(body, secret);
+        const signature = signWebhookBody(body, secret);
+        headers["X-Hub-Signature-256"] = signature;
+        headers["X-DGEN-Signature"] = signature;
       }
       await this.fetchFn(url, {
         method: "POST",
