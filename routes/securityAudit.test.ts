@@ -357,6 +357,30 @@ maybe("M-4 app ownership check order", () => {
   });
 });
 
+maybe("H-4 logout revocation & M-8 admin delete route", () => {
+  it("revokes the caller's token on POST /logout", async () => {
+    const user = await register();
+    const before = await call("GET", "/me", undefined, user.token);
+    expect(before.status).toBe(200);
+
+    const out = await call("POST", "/logout", {}, user.token);
+    expect(out.status).toBe(200);
+    expect(out.data?.ok).toBe(true);
+
+    const after = await call("GET", "/me", undefined, user.token);
+    expect(after.status).toBe(401);
+  });
+
+  it("removes GET /users/delete/:username and protects DELETE /admin/users/:username", async () => {
+    const user = await register();
+    const legacy = await call("GET", `/users/delete/${user.username}`, undefined, user.token);
+    expect(legacy.status).toBe(404);
+
+    const adminDel = await call("DELETE", `/admin/users/${user.username}`, {}, user.token);
+    expect(adminDel.status).toBe(404);
+  });
+});
+
 maybe("M-1 sign-up limit (runs last, uses up the per-IP allowance)", () => {
   it("limits sign-ups per IP", async () => {
     let limited = false;
