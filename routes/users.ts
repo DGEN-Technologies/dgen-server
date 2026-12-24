@@ -194,7 +194,7 @@ export default {
       if (!body?.user) failValidation("no user object provided");
       let { user } = body;
 
-      // A password is required and must be at least 6 characters.
+      // A password is required and must be at least 8 characters.
       if (!isStrongEnoughPassword(user?.password))
         failValidation(
           `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
