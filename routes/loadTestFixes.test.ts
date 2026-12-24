@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
  * - GET /me no longer waits 5 seconds on the archive Redis.
  * - POST /register answers 400 (not 500) for invalid usernames.
  * - Rate-limited POST /login answers 429 (not 500).
- * - Passwords of 6 or more characters are accepted, shorter ones get 400.
+ * - Passwords of 8 or more characters are accepted, shorter ones get 400.
  * Starts the real server against a local Redis (localhost:6379).
  */
 
@@ -169,29 +169,29 @@ maybe("POST /register validation", () => {
   });
 });
 
-maybe("password minimum length is 6", () => {
-  it("rejects a 5 character password on register with 400", async () => {
+maybe("password minimum length is 8", () => {
+  it("rejects a 7 character password on register with 400", async () => {
     const r = await call(dev.base, "POST", "/register", {
-      user: { username: "t" + uniq(), password: "abc12" },
+      user: { username: "t" + uniq(), password: "abc1234" },
     });
     expect(r.status).toBe(400);
-    expect(r.text).toContain("at least 6 characters");
+    expect(r.text).toContain("at least 8 characters");
   });
 
-  it("accepts a 6 character password on register and login", async () => {
+  it("accepts an 8 character password on register and login", async () => {
     const username = "t" + uniq();
     const r = await call(dev.base, "POST", "/register", {
-      user: { username, password: "abc123" },
+      user: { username, password: "abcd1234" },
     });
     expect(r.status).toBe(200);
     const login = await call(dev.base, "POST", "/login", {
       username,
-      password: "abc123",
+      password: "abcd1234",
     });
     expect(login.status).toBe(200);
   });
 
-  it("rejects 5 and accepts 6 characters on password change (/user)", async () => {
+  it("rejects 7 and accepts 8 characters on password change (/user)", async () => {
     const username = "t" + uniq();
     const reg = await call(dev.base, "POST", "/register", {
       user: { username, password: GOOD_PASSWORD },
@@ -204,22 +204,22 @@ maybe("password minimum length is 6", () => {
       "/user",
       {
         username,
-        password: "abc12",
-        confirm: "abc12",
+        password: "abc1234",
+        confirm: "abc1234",
         currentPassword: GOOD_PASSWORD,
       },
       token,
     );
     expect(short.status).toBe(400);
-    expect(short.text).toContain("at least 6 characters");
+    expect(short.text).toContain("at least 8 characters");
     const ok = await call(
       dev.base,
       "POST",
       "/user",
       {
         username,
-        password: "abc123",
-        confirm: "abc123",
+        password: "abcd1234",
+        confirm: "abcd1234",
         currentPassword: GOOD_PASSWORD,
       },
       token,
@@ -227,12 +227,32 @@ maybe("password minimum length is 6", () => {
     expect(ok.status).toBe(200);
     const login = await call(dev.base, "POST", "/login", {
       username,
+      password: "abcd1234",
+    });
+    expect(login.status).toBe(200);
+  });
+
+  it("lets an existing user with a shorter legacy password log in", async () => {
+    const username = "t" + uniq();
+    const reg = await call(dev.base, "POST", "/register", {
+      user: { username, password: GOOD_PASSWORD },
+    });
+    expect(reg.status).toBe(200);
+    const key = "user:" + reg.data.id;
+    const stored = JSON.parse(await redis.get(key));
+    stored.password = await Bun.password.hash("abc123", {
+      algorithm: "bcrypt",
+      cost: 12,
+    });
+    await redis.set(key, JSON.stringify(stored));
+    const login = await call(dev.base, "POST", "/login", {
+      username,
       password: "abc123",
     });
     expect(login.status).toBe(200);
   });
 
-  it("rejects 5 and accepts 6 characters on password reset (/reset)", async () => {
+  it("rejects 7 and accepts 8 characters on password reset (/reset)", async () => {
     const username = "t" + uniq();
     const reg = await call(dev.base, "POST", "/register", {
       user: { username, password: GOOD_PASSWORD },
@@ -244,21 +264,21 @@ maybe("password minimum length is 6", () => {
     await redis.set(`reset:${code1}`, JSON.stringify(id), { EX: 300 });
     const short = await call(dev.base, "POST", "/reset", {
       code: code1,
-      password: "abc12",
+      password: "abc1234",
     });
     expect(short.status).toBe(400);
-    expect(short.text).toContain("at least 6 characters");
+    expect(short.text).toContain("at least 8 characters");
 
     const code2 = "c" + uniq();
     await redis.set(`reset:${code2}`, JSON.stringify(id), { EX: 300 });
     const ok = await call(dev.base, "POST", "/reset", {
       code: code2,
-      password: "abc123",
+      password: "abcd1234",
     });
     expect(ok.status).toBe(200);
     const login = await call(dev.base, "POST", "/login", {
       username,
-      password: "abc123",
+      password: "abcd1234",
     });
     expect(login.status).toBe(200);
   });

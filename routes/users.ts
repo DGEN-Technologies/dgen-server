@@ -194,7 +194,7 @@ export default {
       if (!body?.user) failValidation("no user object provided");
       let { user } = body;
 
-      // A password is required and must be at least 6 characters.
+      // A password is required and must be at least 8 characters.
       if (!isStrongEnoughPassword(user?.password))
         failValidation(
           `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
@@ -454,9 +454,9 @@ export default {
       emit(user.id, "user", safe);
       res.send({ user: safe });
     } catch (e) {
-      console.log(e)
-      warn("failed to update", user.username, e.message);
-      res.code(clientErrorStatus(e)).send(e.message);
+      const safeMsg = String(e?.message || "unknown error").replace(/[\r\n]+/g, " ");
+      warn("failed to update", String(user?.username || "").replace(/[\r\n]+/g, " "), safeMsg);
+      res.code(clientErrorStatus(e)).send(safeMsg);
     }
   },
 
@@ -544,6 +544,29 @@ export default {
     } catch (e) {
       err("login error", e.message, ip || req.socket.remoteAddress);
       res.code(401).send({});
+    }
+  },
+
+  async logout(req, res) {
+    try {
+      const user = req.user;
+      if (!user?.id) {
+        return res.code(401).send({ error: "Unauthorized" });
+      }
+      const freshUser = (await g(`user:${user.id}`)) || user;
+      freshUser.tokenValidAfter = Date.now();
+      await s(`user:${user.id}`, freshUser);
+      res.clearCookie("token", {
+        path: "/",
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+      });
+      return res.send({ ok: true });
+    } catch (e) {
+      const safeMsg = String(e?.message || "Logout failed").replace(/[\r\n]+/g, " ");
+      err("logout error", safeMsg);
+      return res.code(500).send({ error: "Logout failed" });
     }
   },
 

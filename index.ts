@@ -1,5 +1,6 @@
 import app from "./lib/app";
 import { admin, auth, optional } from "./lib/auth";
+import { resolvePublicCorsOrigin } from "./lib/security/publicCors";
 import { initializeServices } from "./lib/services";
 import { BackgroundTaskManager } from "./lib/services/BackgroundTaskManager";
 import { mkdirSync, existsSync, writeFileSync } from "fs";
@@ -41,6 +42,7 @@ import webhook from "./routes/webhook";
 import esplora from "./routes/esplora";
 import { lnProxy } from "./routes/lnproxy";
 import swap from "./routes/swap";
+import rum from "./routes/rum";
 import { websocketManager } from "./lib/websocket/WebSocketManager";
 import { getClientIp } from "./lib/ip";
 
@@ -70,6 +72,21 @@ setInterval(sendHeartbeat, 2000);
 app.get("/health", health.health);
 app.get("/health/live", health.liveness);
 app.get("/health/ready", health.readiness);
+
+app.post(
+  "/rum",
+  {
+    bodyLimit: 1024,
+    config: {
+      rateLimit: {
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) => `rum:${getClientIp(req) || req.ip || "unknown"}`,
+      },
+    },
+  },
+  rum.ingest,
+);
 
 app.get("/metrics", admin, metrics.metrics);
 
@@ -400,19 +417,8 @@ const perUserLimit = (name: string, max: number) => ({
 app.post("/upload/:type", { ...auth, ...perUserLimit("upload", 10) }, users.upload);
 
 // Handle preflight requests for public files
-app.options("/public/:filename", async (_, res) => {
-  const allowedOrigins = process.env.CORS_ALLOWED_ORIGINS || "*";
-  const origin = _.headers.origin;
-  const allowedList = allowedOrigins
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  let allowOrigin: string | null = null;
-  if (allowedOrigins === "*") {
-    allowOrigin = "*";
-  } else if (origin && allowedList.includes(origin)) {
-    allowOrigin = origin;
-  }
+app.options("/public/:filename", async (req, res) => {
+  const allowOrigin = resolvePublicCorsOrigin(req.headers.origin);
   if (!allowOrigin) {
     return res.code(403).send();
   }
@@ -463,13 +469,16 @@ app.get("/public/:filename", async (req, res) => {
             try {
               writeFileSync(filePath, new Uint8Array(storedBuf));
             } catch {}
-            return res
+            const redisAllowOrigin = resolvePublicCorsOrigin(req.headers.origin);
+            const redisReply = res
               .header("Content-Type", contentType)
               .header("X-Content-Type-Options", "nosniff")
               .header("Cache-Control", "public, max-age=3600")
-              .header("Access-Control-Allow-Origin", "*")
-              .header("Cross-Origin-Resource-Policy", "cross-origin")
-              .send(storedBuf);
+              .header("Cross-Origin-Resource-Policy", "cross-origin");
+            if (redisAllowOrigin) {
+              redisReply.header("Access-Control-Allow-Origin", redisAllowOrigin);
+            }
+            return redisReply.send(storedBuf);
           }
         }
       } catch {}
@@ -503,20 +512,7 @@ app.get("/public/:filename", async (req, res) => {
       return res.code(404).send("File not found");
     }
     
-    // CORS handling: Use wildcard in dev, specific origins in production
-    const corsOrigins = process.env.CORS_ALLOWED_ORIGINS || "*";
-    const origin = req.headers.origin;
-    
-    // If specific origins are configured and request has origin, validate it
-    let allowOrigin: string | undefined;
-    if (corsOrigins === "*") {
-      allowOrigin = "*";
-    } else if (origin) {
-      const allowedList = corsOrigins.split(",").map(o => o.trim());
-      if (allowedList.includes(origin)) {
-        allowOrigin = origin;
-      }
-    }
+    const allowOrigin = resolvePublicCorsOrigin(req.headers.origin);
     
     // Read file and send with proper headers using Fastify methods
     const buffer = await file.arrayBuffer();
@@ -538,7 +534,8 @@ app.get("/public/:filename", async (req, res) => {
   }
 });
 
-app.get("/users/delete/:username", users.del);
+// Legacy GET /users/delete/:username removed (M-8); no UI caller.
+app.post("/logout", { ...auth, ...perUserLimit("logout", 20) }, users.logout);
 app.post("/acl", users.acl);
 app.post("/superuser", users.superuser);
 app.get("/verify/:code", users.verify);

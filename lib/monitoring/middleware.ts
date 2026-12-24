@@ -1,5 +1,6 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { MetricsCollector } from './MetricsCollector';
+import { recordServerEndpointTiming } from './rum';
 
 export function setupMetricsMiddleware(app: FastifyInstance): void {
   const collector = MetricsCollector.getInstance();
@@ -26,6 +27,7 @@ export function setupMetricsMiddleware(app: FastifyInstance): void {
       reply.statusCode,
       responseTime
     );
+    recordServerEndpointTiming(endpoint, responseTime);
   });
 }
 

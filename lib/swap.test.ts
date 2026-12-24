@@ -191,3 +191,61 @@ describe("addressLooksValid", () => {
     expect(swap.addressLooksValid("", "")).toBe(false);
   });
 });
+
+describe("getQuotes parallelization", () => {
+
+  it("fetches quote amounts and partner rules in parallel and tolerates partner errors", async () => {
+    let releaseAmounts!: () => void;
+    let amountsStarted = false;
+    let partnersStartedBeforeAmountsResolved = false;
+
+    swap.setSwapFetch((async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      const path = url.replace("https://swap.example/api/v2/", "").split("?")[0];
+      if (path === "amounts") {
+        amountsStarted = true;
+        await new Promise<void>((r) => {
+          releaseAmounts = r;
+        });
+        return new Response(
+          JSON.stringify([
+            {
+              partner: "p1",
+              fixed: false,
+              fromAmount: 0.1,
+              toAmount: 500,
+              min: 0.001,
+              max: 1,
+              duration: "5-10",
+              id: "r1",
+              supportRate: 2,
+              routingType: "public",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (path === "partners") {
+        partnersStartedBeforeAmountsResolved = amountsStarted;
+        releaseAmounts();
+        return new Response(JSON.stringify({ message: "down" }), { status: 503 });
+      }
+      const r = replies[path] || { status: 404, body: { message: "nope" } };
+      return new Response(JSON.stringify(r.body), { status: r.status });
+    }) as any);
+
+    const quotes = await swap.getQuotes({
+      fromCurrency: "btc",
+      fromNetwork: "btc",
+      toCurrency: "usdc",
+      toNetwork: "sol",
+      amount: "0.1",
+    });
+
+    expect(partnersStartedBeforeAmountsResolved).toBe(true);
+    expect(quotes.length).toBe(1);
+    expect(quotes[0].toAmount).toBe(500);
+    expect(quotes[0].needsRefund).toBe(false);
+  });
+
+});
