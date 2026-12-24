@@ -96,12 +96,16 @@ export const setSwapFetch = (f: FetchFn) => {
 
 let currencyCache: { at: number; list: SwapCurrency[] } | null = null;
 let partnerCache: { at: number; list: any[] } | null = null;
+let currencyInFlight: Promise<SwapCurrency[]> | null = null;
+let partnerInFlight: Promise<any[]> | null = null;
 const quoteCache = new Map<string, { at: number; quotes: SwapQuote[] }>();
 
 /** Forget cached lists (tests). */
 export const clearSwapCache = () => {
   currencyCache = null;
   partnerCache = null;
+  currencyInFlight = null;
+  partnerInFlight = null;
   quoteCache.clear();
 };
 
@@ -181,7 +185,10 @@ const str = (v: unknown, max = 200) =>
 export async function listCurrencies(): Promise<SwapCurrency[]> {
   if (currencyCache && Date.now() - currencyCache.at < LIST_TTL_MS)
     return currencyCache.list;
-  const raw = await call("currencies");
+  if (currencyInFlight) return currencyInFlight;
+  currencyInFlight = (async () => {
+    try {
+      const raw = await call("currencies");
   if (!Array.isArray(raw)) throw new SwapError(502, "Bad currency list");
   const list: SwapCurrency[] = raw
     .filter((c: any) => !c?.fiat && (c?.deposit || c?.withdrawal))
@@ -206,17 +213,30 @@ export async function listCurrencies(): Promise<SwapCurrency[]> {
         : ["public"],
     }))
     .filter((c) => c.code && c.network);
-  currencyCache = { at: Date.now(), list };
-  return list;
+      currencyCache = { at: Date.now(), list };
+      return list;
+    } finally {
+      currencyInFlight = null;
+    }
+  })();
+  return currencyInFlight;
 }
 
 export async function listPartners(): Promise<any[]> {
   if (partnerCache && Date.now() - partnerCache.at < LIST_TTL_MS)
     return partnerCache.list;
-  const raw = await call("partners");
-  const list = Array.isArray(raw) ? raw : [];
-  partnerCache = { at: Date.now(), list };
-  return list;
+  if (partnerInFlight) return partnerInFlight;
+  partnerInFlight = (async () => {
+    try {
+      const raw = await call("partners");
+      const list = Array.isArray(raw) ? raw : [];
+      partnerCache = { at: Date.now(), list };
+      return list;
+    } finally {
+      partnerInFlight = null;
+    }
+  })();
+  return partnerInFlight;
 }
 
 const CODE_RE = /^[a-z0-9]{1,32}$/;
@@ -288,13 +308,10 @@ export async function getQuotes(
     amount: String(amount),
     routingType,
   });
-  const raw = await call(`amounts?${params}`);
-  let partners: any[] = [];
-  try {
-    partners = await listPartners();
-  } catch {
-    // Unknown refund rules: the provider will say so when the swap is made.
-  }
+  const [raw, partners] = await Promise.all([
+    call(`amounts?${params}`),
+    listPartners().catch(() => [] as any[]),
+  ]);
   const needsRefund = (name: string, fixed: boolean) => {
     const p = partners.find((x) => x?.path === name || x?.name === name);
     return !!(fixed ? p?.reqFixedRefund : p?.reqFloatRefund);
