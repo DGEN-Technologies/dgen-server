@@ -1,4 +1,5 @@
 import { db } from "../lib/db";
+import { computeEtag, sendCachedJson } from "../lib/httpCache";
 import { getClientIp } from "../lib/ip";
 import {
   SwapError,
@@ -29,11 +30,28 @@ const send = (res: any, e: any) => {
   return res.code(500).send({ message: "Swap failed. Try again." });
 };
 
+let cachedCurrenciesRef: unknown = null;
+let cachedCurrenciesSnapshot: { serialized: string; etag: string } | null = null;
+
 export default {
-  async currencies(_req: any, res: any) {
+  async currencies(req: any, res: any) {
     try {
-      res.header("Cache-Control", "private, max-age=600");
-      return res.send(await listCurrencies());
+      const list = await listCurrencies();
+      if (cachedCurrenciesRef !== list || !cachedCurrenciesSnapshot) {
+        const serialized = JSON.stringify(list);
+        cachedCurrenciesRef = list;
+        cachedCurrenciesSnapshot = {
+          serialized,
+          etag: computeEtag(serialized),
+        };
+      }
+      return sendCachedJson(
+        req,
+        res,
+        list,
+        "private, max-age=600",
+        cachedCurrenciesSnapshot,
+      );
     } catch (e) {
       return send(res, e);
     }
